@@ -2761,11 +2761,13 @@ Okay button. Returns True when the popup was found and closed.'''
         and the deployment could not be verified.'''
         started = time.time()
         deployed = 0
+        self._bb_plan_copter_dropped = False
         logger.info('Builder Base (Power P.E.K.K.A., %s): Pekka cards at x=%s',
                     label, [card[0] for card in pekkas])
         if copter is not None and plan.copter_point is not None:
             if not self._bb_click_card_and_drop(copter, plan.copter_point):
                 return _BB_DEPLOY_BATTLE_OVER if self._bb_battle_over_now() else 0
+            self._bb_plan_copter_dropped = True
             deployed += 1
             preselected = None
             target = (' -> %s' % plan.copter_target.name) if plan.copter_target is not None else ''
@@ -2884,6 +2886,12 @@ Okay button. Returns True when the popup was found and closed.'''
         deployed = self._bb_deploy_power_pekka_plan(
             shot, hull, copter_card, new_pekkas, plan, 'stage 2',
             preselected = new_pekkas[0])
+        if (copter_card is not None and plan.copter_point is not None
+                and getattr(self, '_bb_plan_copter_dropped', False)):
+            # The Copter card stays coloured while the hero is alive.  Confirm the drop
+            # even when no Pekka placement was verified, so a retry round never taps the
+            # Copter card again (a tap on a deployed card fires its ability).
+            self._bb_stage2_copter_done = True
         if deployed == _BB_DEPLOY_BATTLE_OVER:
             logger.info('Builder Base (Power P.E.K.K.A., stage 2): battle ended during deployment - not counting the drops')
             return (0, 0)
@@ -2909,8 +2917,6 @@ Okay button. Returns True when the popup was found and closed.'''
                                            for point in live)]
         if verified:
             used_points.update(placed_cards)
-        if copter_card is not None and plan.copter_point is not None:
-            self._bb_stage2_copter_done = True
         return (0 if not verified else len(placed_cards), len(new_pekkas))
 
     

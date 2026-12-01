@@ -913,6 +913,18 @@ class DeployTests(unittest.TestCase):
                                                 self.plan(), 'stage 2')
         self.assertIsNone(placed)
 
+    def test_a_dropped_copter_is_flagged_even_when_the_retry_is_interrupted(self):
+        bot = self.bot()
+        cards = [(200, 900), (300, 900)]
+        bot._bb_click_card_and_drop = Mock(return_value = True)
+        bot._bb_redeploy_missed_cards = Mock(return_value = None)
+        placed = bot._bb_deploy_power_pekka_plan(frame_16_9(), plan_hull(), (100, 900),
+                                                cards, self.plan(), 'stage 2')
+        self.assertIsNone(placed)
+        # The hero card stays coloured while it is alive, so its drop cannot be confirmed
+        # from the portrait; the successful click is the only evidence that it went down.
+        self.assertTrue(bot._bb_plan_copter_dropped)
+
     def test_an_unverified_deployment_is_not_reported_as_success(self):
         from app.core.bot import _BB_DEPLOY_NO_CARDS
         bot = self.bot()
@@ -1146,6 +1158,30 @@ class Stage2Tests(unittest.TestCase):
         bot.window.screenshot.return_value = None
         self.assertEqual(bot._bb_trophy_deploy_stage2_power_pekka(frame_16_9()), (0, 3))
         self.assertEqual(bot._bb_stage2_used_points, set())
+
+    def test_a_copter_dropped_in_an_unverified_round_is_not_tapped_again(self):
+        bot = self.bot()
+        cards = self.cards(3)
+        plan = bb_power_pekka.DeployPlan(
+            pekka_points = ((300, 700), (340, 700), (380, 700)),
+            pekka_assignments = (), copter_point = (200, 300),
+            copter_angle_deg = 180.0, copter_clearance_tiles = 5.0,
+            air_defenses = (), copter_target = None)
+
+        def interrupted(*args, **kwargs):
+            bot._bb_plan_copter_dropped = True
+            return None
+
+        bot._bb_power_pekka_cards = Mock(return_value = ((100, 900), cards))
+        bot._bb_scout_power_pekka = Mock(return_value = plan)
+        bot._bb_deploy_power_pekka_plan = Mock(side_effect = interrupted)
+        self.assertEqual(bot._bb_trophy_deploy_stage2_power_pekka(frame_16_9()), (0, 3))
+        self.assertTrue(bot._bb_stage2_copter_done)
+        # The next round still sees the Copter card (the hero is alive), but tapping it
+        # again would fire its ability; only the Pekkas may be deployed.
+        bot._bb_trophy_deploy_stage2_power_pekka(frame_16_9())
+        self.assertFalse(bot._bb_scout_power_pekka.call_args.kwargs['copter'])
+        self.assertIsNone(bot._bb_deploy_power_pekka_plan.call_args.args[2])
 
     def test_copter_without_a_ground_target_still_deploys_the_pekkas(self):
         bot = self.bot()

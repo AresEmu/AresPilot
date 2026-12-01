@@ -28,6 +28,11 @@
   matched alongside the max-level crop, so either view counts.
 
 ### Fixed
+- **An unverified stage-2 round tapped the Copter again.** A round whose Pekka check was
+  interrupted looked like a failed drop, so the next round selected the Copter card again.
+  The hero card stays coloured while it is alive, so the second tap could fire its ability.
+  A successful Copter click is now recorded, and stage 2 does not offer the card again
+  even when no Pekka placement could be verified.
 - **Stage 2 turned every Copter planning failure into a Pekkas-only attack.** The
   `pekkas_only_fallback` path caught every `ScoutError`, so a real ground target with no
   free Copter spot (or too few Pekka spots around it) silently bypassed the Copter-first
