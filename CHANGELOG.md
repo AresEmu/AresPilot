@@ -28,6 +28,17 @@
   matched alongside the max-level crop, so either view counts.
 
 ### Fixed
+- **An aborted first drop still tapped the machine and ran the diamond fallback.**
+  `_bb_drop_troops` ignored the abort result from `_bb_tap_cards_onto`, so a battle that
+  ended (or a lost capture) during the first Baby Dragon batch still clicked the machine
+  and then fell back to the diamond deploy on the home screen/modal. It now stops before
+  the machine, and stage 1 only uses the diamond fallback when there was genuinely no
+  free drop point. Trophy stage 2 also skips ability activation after an aborted drop.
+- **An interrupted post-drop check counted every P.E.K.K.A. as placed.** When the retry's
+  card-state read was interrupted (`None`), the plan helper replaced it with an empty
+  missed list, reported every Pekka as placed, and stage 2 marked them used. The
+  interrupted result is now propagated; the round fails as unverified and the cards stay
+  eligible for the next round.
 - **A dropped battle during a retry was counted as a successful deploy.** If the server
   dropped the battle while a Power P.E.K.K.A. retry was placing a card, the retry read the
   home screen as an empty troop bar and the caller ran the end rule on a battle that was

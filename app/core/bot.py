@@ -2200,12 +2200,14 @@ Okay button. Returns True when the popup was found and closed.'''
         '''Each dragon on its own spot outside ``hull``, spread evenly around the village and
         at least a few tiles from the others (see bb_edge.drop_points); each card selected
         explicitly then dropped; the machine goes with one of the dragons. False when no spot
-        is free.'''
+        is free, None when a drop was aborted (stop, lost capture or battle over).'''
         drops = bb_edge.drop_points(frame, hull, len(cards))
         if not drops:
             return False
         started = time.time()
-        self._bb_tap_cards_onto(cards, drops)
+        if not self._bb_tap_cards_onto(cards, drops):
+            logger.info('Builder Base (%s): deploy aborted - not tapping the machine', label)
+            return None
         if machine is not None:
             (px, py) = random.choice(drops)
             self.input.click(machine[0], machine[1], pause = _BB_CARD_SELECT_PAUSE, rand = False)
@@ -2522,8 +2524,17 @@ Okay button. Returns True when the popup was found and closed.'''
         (cards, machine) = self._bb_dragon_cards(shot)
         if not cards:
             return False
-        if hull is None or not self._bb_drop_troops(shot, hull, cards, machine, 'stage 1'):
+        if hull is None:
             logger.warning('Builder Base: red border not found - using the diamond deploy')
+            return self._deploy_bb_baby_dragons_diamond(shot)
+        dropped = self._bb_drop_troops(shot, hull, cards, machine, 'stage 1')
+        if dropped is None:
+            # The battle ended or the window was lost mid-batch: do not tap a fallback
+            # point on whatever is on screen (home, modal or a stopped capture).
+            logger.info('Builder Base: stage-1 deploy aborted - not falling back to the diamond deploy')
+            return False
+        if not dropped:
+            logger.warning('Builder Base: no free drop spot - using the diamond deploy')
             return self._deploy_bb_baby_dragons_diamond(shot)
         if self._loot_prioritise != 'elixir':
             self._bb_activate_abilities(cards, machine)
@@ -2736,8 +2747,9 @@ Okay button. Returns True when the popup was found and closed.'''
         border: its point is tapped directly, and a Copter drop clears that state because
         the Copter card tap moves the selection.  Missed cards are retried; abilities are
         never fired.  Returns the number of Pekka cards the game actually took (the spent
-        cards grey out), not counting the Copter, or ``_BB_DEPLOY_BATTLE_OVER`` when the
-        battle vanished during a drop.'''
+        cards grey out), not counting the Copter, ``_BB_DEPLOY_BATTLE_OVER`` when the
+        battle vanished during a drop, or None when the post-drop check was interrupted
+        and the deployment could not be verified.'''
         started = time.time()
         deployed = 0
         logger.info('Builder Base (Power P.E.K.K.A., %s): Pekka cards at x=%s',
@@ -2774,7 +2786,11 @@ Okay button. Returns True when the popup was found and closed.'''
             logger.info('Builder Base (Power P.E.K.K.A., %s): battle ended during the retry - not counting the drops', label)
             return _BB_DEPLOY_BATTLE_OVER
         if not isinstance(left, list):
-            left = []  # the check was interrupted; keep the clicks as the best count
+            # None (a transient capture/stop) or any unexpected value means the check did
+            # not confirm the cards.  Returning them as "placed" would mark them used in
+            # stage 2 and skip their deployment next round, so fail the round instead.
+            logger.warning('Builder Base (Power P.E.K.K.A., %s): post-drop check interrupted - deployment unverified', label)
+            return None
         half_step = _BB_CARD_SLOT_STEP * frame.shape[1] / 2
         missed_pekkas = [card for card in pekkas
                          if any(abs(card[0] - point[0]) <= half_step for point in left)]
@@ -3101,7 +3117,11 @@ Okay button. Returns True when the popup was found and closed.'''
             (cards, machine) = self._bb_dragon_cards(after)
         if not cards:
             return 1
-        self._bb_drop_troops(border_frame if border_frame is not None else shot, hull, cards, machine, 'trophy stage 2')
+        dropped = self._bb_drop_troops(border_frame if border_frame is not None else shot,
+                                       hull, cards, machine, 'trophy stage 2')
+        if dropped is None:
+            logger.info('Builder Base (trophy): stage-2 deploy aborted - not activating abilities')
+            return 0
         self._bb_activate_abilities(cards, machine)
         return len(cards)
 

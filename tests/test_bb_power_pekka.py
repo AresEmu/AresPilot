@@ -724,7 +724,7 @@ class DeployTests(unittest.TestCase):
         bot._loot_prioritise = 'both'
         bot._bb_zoom_out = Mock()
         bot._bb_read_border = Mock(return_value = (frame_16_9(), plan_hull()))
-        bot._bb_redeploy_missed_cards = Mock()
+        bot._bb_redeploy_missed_cards = Mock(return_value = [])
         bot._bb_all_forces_deployed = Mock(return_value = False)
         bot._bb_card_undeployed = Mock(return_value = True)
         bot._bb_surrender_and_return_home = Mock()
@@ -904,6 +904,22 @@ class DeployTests(unittest.TestCase):
         placed = bot._bb_deploy_power_pekka_plan(frame_16_9(), plan_hull(), None, cards,
                                                 self.plan(), 'stage 2')
         self.assertEqual(placed, _BB_DEPLOY_BATTLE_OVER)
+
+    def test_an_interrupted_retry_is_not_counted_as_placed(self):
+        bot = self.bot()
+        cards = [(200, 900), (300, 900)]
+        bot._bb_redeploy_missed_cards = Mock(return_value = None)
+        placed = bot._bb_deploy_power_pekka_plan(frame_16_9(), plan_hull(), None, cards,
+                                                self.plan(), 'stage 2')
+        self.assertIsNone(placed)
+
+    def test_an_unverified_deployment_is_not_reported_as_success(self):
+        from app.core.bot import _BB_DEPLOY_NO_CARDS
+        bot = self.bot()
+        bot._bb_power_pekka_cards = Mock(return_value = ((100, 900), [(200, 900)]))
+        bot._bb_scout_power_pekka = Mock(return_value = self.plan())
+        bot._bb_deploy_power_pekka_plan = Mock(return_value = None)
+        self.assertEqual(bot._deploy_bb_power_pekka(frame_16_9()), _BB_DEPLOY_NO_CARDS)
 
     def test_stage_one_maps_a_battle_over_result(self):
         from app.core.bot import _BB_DEPLOY_BATTLE_OVER
@@ -1100,6 +1116,15 @@ class Stage2Tests(unittest.TestCase):
         # selected for its drop (no second tap that would deselect it).
         bot.input.click.assert_any_call(cards[0][0], cards[0][1], pause = 0.22, rand = False)
         self.assertIs(bot._bb_deploy_power_pekka_plan.call_args.kwargs['preselected'], cards[0])
+
+    def test_an_unverified_round_does_not_mark_cards_used(self):
+        bot = self.bot()
+        cards = self.cards(3)
+        bot._bb_power_pekka_cards = Mock(return_value = (None, cards))
+        bot._bb_scout_power_pekka = Mock(return_value = self.plan(3))
+        bot._bb_deploy_power_pekka_plan = Mock(return_value = None)
+        self.assertEqual(bot._bb_trophy_deploy_stage2_power_pekka(frame_16_9()), (0, 3))
+        self.assertEqual(bot._bb_stage2_used_points, set())
 
     def test_copter_without_a_ground_target_still_deploys_the_pekkas(self):
         bot = self.bot()

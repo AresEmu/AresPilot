@@ -259,13 +259,16 @@ class DragonUnitTests(unittest.TestCase):
         self.frame = frame
         self.bot = bot
 
+    @staticmethod
+    def hull():
+        return np.array([[800, 400], [1760, 400], [1760, 1040], [800, 1040]],
+                        dtype = np.int32).reshape(-1, 1, 2)
+
     def deploy(self):
         card = (200, 900)
         machine = (300, 900)
-        hull = np.array([[800, 400], [1760, 400], [1760, 1040], [800, 1040]],
-                        dtype = np.int32).reshape(-1, 1, 2)
         self.bot._bb_zoom_out = Mock()
-        self.bot._bb_read_border = Mock(return_value = (self.frame, hull))
+        self.bot._bb_read_border = Mock(return_value = (self.frame, self.hull()))
         self.bot._bb_dragon_cards = Mock(return_value = ([card], machine))
         self.bot._bb_drop_troops = Mock(return_value = True)
         self.bot._bb_activate_abilities = Mock()
@@ -297,6 +300,46 @@ class DragonUnitTests(unittest.TestCase):
         self.assertEqual(self.bot._bb_undeployed_slots.call_count, 2)
         self.bot._bb_tap_cards_onto.assert_called_once()
         self.assertEqual(self.bot._bb_tap_cards_onto.call_args.args[0], [card])
+
+    def test_an_aborted_initial_drop_does_not_tap_the_machine(self):
+        card = (200, 900)
+        machine = (300, 900)
+        self.bot._bb_tap_cards_onto = Mock(return_value = False)
+        with patch('app.core.bot.bb_edge.drop_points', return_value = [(100, 100), (160, 160)]):
+            dropped = self.bot._bb_drop_troops(self.frame, self.hull(), [card], machine, 'stage 1')
+        self.assertIsNone(dropped)
+        self.bot.input.click.assert_not_called()
+
+    def test_an_aborted_stage_one_deploy_does_not_use_the_diamond_fallback(self):
+        card = (200, 900)
+        self.bot._bb_zoom_out = Mock()
+        self.bot._bb_read_border = Mock(return_value = (self.frame, self.hull()))
+        self.bot._bb_dragon_cards = Mock(return_value = ([card], None))
+        self.bot._bb_drop_troops = Mock(return_value = None)
+        self.bot._deploy_bb_baby_dragons_diamond = Mock()
+        self.assertFalse(self.bot._deploy_bb_baby_dragons(self.frame))
+        self.bot._deploy_bb_baby_dragons_diamond.assert_not_called()
+
+    def test_a_deploy_without_drop_points_still_uses_the_diamond_fallback(self):
+        card = (200, 900)
+        self.bot._bb_zoom_out = Mock()
+        self.bot._bb_read_border = Mock(return_value = (self.frame, self.hull()))
+        self.bot._bb_dragon_cards = Mock(return_value = ([card], None))
+        self.bot._bb_drop_troops = Mock(return_value = False)
+        self.bot._deploy_bb_baby_dragons_diamond = Mock(return_value = True)
+        self.assertTrue(self.bot._deploy_bb_baby_dragons(self.frame))
+        self.bot._deploy_bb_baby_dragons_diamond.assert_called_once()
+
+    def test_an_aborted_trophy_stage_two_deploy_skips_abilities(self):
+        card = (200, 900)
+        self.bot._bb_zoom_out = Mock()
+        self.bot._bb_dragon_cards = Mock(return_value = ([card], None))
+        self.bot._bb_read_border = Mock(return_value = (self.frame, self.hull()))
+        self.bot._bb_drop_troops = Mock(return_value = None)
+        self.bot._bb_activate_abilities = Mock()
+        with patch('app.core.bot.bb_edge.village_centre', return_value = (1000, 700)):
+            self.assertEqual(self.bot._bb_trophy_deploy_stage2(self.frame), 0)
+        self.bot._bb_activate_abilities.assert_not_called()
 
 
 if __name__ == '__main__':
