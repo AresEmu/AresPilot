@@ -86,14 +86,16 @@ class EventTests(unittest.TestCase):
         bot = Bot.__new__(Bot)
         bot.stop_event, bot.input, bot.window = self.stop, self.input, self.window
         bot.vision = Mock()
-        bot.vision.find_template.return_value = (40, 570)
+        bot.vision.find_template.side_effect = lambda frame, name, **kw: (40, 570) if name in ('surrender.png', 'endbattle.png') else (None, None)
         bot._update_config_size = Mock()
         bot._search_region_for_template = Mock(return_value=None)
         bot._battle_rewards = Mock()
         bot._battle_rewards.handle.side_effect = [True, False]
         bot._wait_for_battle_end(False)
         self.input.click.assert_called_once_with(40, 570, pause=.1)
-        bot.vision.find_template.assert_called_once()
+        # tryagain.png is checked on each poll; the reward frame is skipped, then endbattle.png matches
+        self.assertEqual([c.args[1] for c in bot.vision.find_template.call_args_list],
+                         ['tryagain.png', 'tryagain.png', 'endbattle.png'])
 
     def test_shifted_ability_uses_live_portrait(self):
         frame = np.zeros((731, 1299, 3), dtype=np.uint8)
@@ -130,12 +132,12 @@ class StarBonusTests(unittest.TestCase):
         return bot
 
     def test_popup_okay_is_clicked_below_the_title(self):
-        bot = self._bot([(1280, 308), (None, None)])
+        bot = self._bot([(None, None), (1280, 308), (None, None)])
         self.assertTrue(bot._bb_dismiss_star_bonus())
         bot.input.click.assert_called_once_with(1280, 308 + round(1440 * 0.552), pause=0.4)
 
     def test_no_popup_no_click(self):
-        bot = self._bot([(None, None)])
+        bot = self._bot([(None, None), (None, None)])
         self.assertFalse(bot._bb_dismiss_star_bonus())
         bot.input.click.assert_not_called()
 

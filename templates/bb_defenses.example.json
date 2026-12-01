@@ -1,0 +1,46 @@
+{
+  "_comment": "Example defense pack. Copy to templates/16_9/bb_defenses.json (or templates/16_10/) and replace every template filename with a crop you made from a real battle screenshot. The bot refuses to deploy until every listed file exists and at least min_air_defenses air-targeting buildings match. 'strength' is an optional relative threat score for the Copter's target choice; it defaults to range_tiles.",
+  "version": 1,
+  "min_air_defenses": 1,
+  "defenses": [
+    {
+      "name": "Firecracker",
+      "air_targeting": true,
+      "range_tiles": 7.0,
+      "templates": [
+        "bb_airdef_firecracker_lv1.png",
+        "bb_airdef_firecracker_lv2.png",
+        "bb_airdef_firecracker_lv3.png"
+      ]
+    },
+    {
+      "name": "Mega Tesla",
+      "air_targeting": true,
+      "range_tiles": 6.0,
+      "templates": [
+        "bb_airdef_megatesla_lv1.png",
+        "bb_airdef_megatesla_lv2.png",
+        "bb_airdef_megatesla_lv3.png"
+      ]
+    },
+    {
+      "name": "Roaster",
+      "air_targeting": true,
+      "range_tiles": 7.0,
+      "templates": [
+        "bb_airdef_roaster_lv1.png",
+        "bb_airdef_roaster_lv2.png",
+        "bb_airdef_roaster_lv3.png"
+      ]
+    },
+    {
+      "name": "Cannon",
+      "air_targeting": false,
+      "range_tiles": 7.0,
+      "strength": 5.0,
+      "templates": [
+        "bb_def_cannon_lv1.png"
+      ]
+    }
+  ]
+}

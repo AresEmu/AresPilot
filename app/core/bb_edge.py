@@ -99,6 +99,27 @@ def border_hull(frame):
     return hull
 
 
+def mask_hull(frame):
+    '''Convex hull of the red border pixels, or None when they do not outline a village.
+
+    The stage-2 border is a dotted dull-red line: Hough can miss whole edges (and with them
+    the border), while the pixels are still there.  Only the central village window is used,
+    so red cliff decorations cannot stretch the hull.'''
+    mask = red_edge_mask(frame)
+    (h, w) = mask.shape[:2]
+    window = np.zeros_like(mask)
+    window[int(0.12 * h):int(0.85 * h), int(0.25 * w):int(0.85 * w)] = 1
+    mask = cv2.bitwise_and(mask, window)
+    points = cv2.findNonZero(mask)
+    if points is None or len(points) < 200:
+        return None
+    hull = cv2.convexHull(points)
+    (_x, _y, bw, bh) = cv2.boundingRect(hull)
+    if bw < _MIN_BORDER_SIZE[0] * w or bh < _MIN_BORDER_SIZE[1] * h:
+        return None
+    return hull
+
+
 def hull_centre(hull):
     m = cv2.moments(hull)
     if m['m00']:
@@ -153,16 +174,55 @@ def _border_distance_along(hull, centre, angle_rad, limit):
     return None
 
 
-def free_spots(hull, centre, w, h, distance = DISTANCE_TILES):
+def _border_distance_along_mask(mask, centre, angle_rad, limit, half_width = 2):
+    '''Distance of the farthest red pixel along ``angle_rad`` (the border's outer edge).
+
+    The Hough hull misses faint/dotted border edges (the stage-2 border is a dull red line
+    on blue grass), so it can under-cover the real no-deploy area by 2-3 tiles.  Walking the
+    red mask itself puts the drops safely past the line the game checks.'''
+    (cx, cy) = centre
+    (dx, dy) = (math.cos(angle_rad), math.sin(angle_rad))
+    (px, py) = (-dy, dx)
+    (mh, mw) = mask.shape[:2]
+    last = None
+    t = 0.0
+    while t < limit:
+        x = cx + dx * t
+        y = cy + dy * t
+        for offset in (-half_width, 0, half_width):
+            xi = int(x + px * offset)
+            yi = int(y + py * offset)
+            if 0 <= yi < mh and 0 <= xi < mw and mask[yi, xi]:
+                last = t
+                break
+        t += 2.0
+    return last
+
+
+def free_spots(hull, centre, w, h, distance = DISTANCE_TILES, mask = None):
     '''Every free drop spot past the border, ray by ray: a list of (angle_deg, [(tiles,
     (x, y)), ...]) for the rays that have at least one spot on the floor, off the HUD, the
-    troop bar and the bottom-left buttons, ``distance`` tiles past the border.'''
+    troop bar and the bottom-left buttons, ``distance`` tiles past the border.
+
+    When ``mask`` (the red border mask) is given, the border is measured to its farthest
+    red pixel; the hull is only the fallback.'''
     step = _TILE_STEP_FRAC * w
     tiles_grid = np.arange(distance[0], distance[1] + 1e-6, _DISTANCE_STEP_TILES).tolist()
     rays = []
     for deg in range(0, 360, _RAY_STEP_DEG):
         angle = math.radians(deg)
-        border = _border_distance_along(hull, centre, angle, limit = 2 * max(w, h))
+        border = None
+        if mask is not None:
+            # The border is a dotted line: a single ray can slip between two dots and stop
+            # at red rubble inside the village.  Take the farthest hit over a small angular
+            # window so the drop stays past the real line.
+            for near in (deg - 2 * _RAY_STEP_DEG, deg - _RAY_STEP_DEG, deg,
+                         deg + _RAY_STEP_DEG, deg + 2 * _RAY_STEP_DEG):
+                hit = _border_distance_along_mask(mask, centre, math.radians(near), limit = 2 * max(w, h))
+                if hit is not None and (border is None or hit > border):
+                    border = hit
+        if border is None:
+            border = _border_distance_along(hull, centre, angle, limit = 2 * max(w, h))
         if border is None:
             continue
         spots = []
@@ -185,12 +245,12 @@ def drop_points(frame, hull, count, rng = random, distance = DISTANCE_TILES, avo
 
     Every point stays SEPARATION_TILES from the others and from ``avoid`` (troops already
     dropped); a crowded floor shrinks that gap step by step, and past the last step the free
-    spot farthest from the others is used, so two drops never share a spot. Empty when no
-    spot is free at all.'''
+    spot farthest from the others is used, so two drops never share a spot.  Returns fewer
+    points when every free spot is already used. Empty when no spot is free at all.'''
     if count <= 0:
         return []
     (h, w) = frame.shape[:2]
-    rays = free_spots(hull, hull_centre(hull), w, h, distance)
+    rays = free_spots(hull, hull_centre(hull), w, h, distance, mask = red_edge_mask(frame))
     if not rays:
         return []
     tile = TILE_FRAC * w
@@ -210,11 +270,17 @@ def drop_points(frame, hull, count, rng = random, distance = DISTANCE_TILES, avo
         placed = None
         for factor in _SEPARATION_STEPS:
             gap = SEPARATION_TILES * factor * tile
-            placed = next((p for p in candidates if all(math.dist(p, q) >= gap for q in taken)), None)
+            # ``p not in taken`` matters at the last step (gap 0): without it the same
+            # pixel would be picked for every card, which is how four retries all landed
+            # on one point.
+            placed = next((p for p in candidates
+                           if p not in taken and all(math.dist(p, q) >= gap for q in taken)), None)
             if placed is not None:
                 break
         if placed is None:
-            pool = every_spot if taken else candidates
+            pool = [p for p in (every_spot if taken else candidates) if p not in taken]
+            if not pool:
+                break
             placed = max(pool, key = lambda p: min((math.dist(p, q) for q in taken), default = 0.0))
         points.append(placed)
         taken.append(placed)

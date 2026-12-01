@@ -84,9 +84,15 @@ class TrophyFlowTests(unittest.TestCase):
     def test_deploys_in_the_second_village_after_100_percent(self):
         bot = self.bot([40, 80, 100, 100], over_after = 12)
         self.run_flow(bot)
-        bot._bb_trophy_deploy_stage2.assert_called()
+        bot._bb_trophy_deploy_stage2.assert_called_once()
         bot._bb_trophy_return_home.assert_called()
         bot._bb_surrender_and_return_home.assert_not_called()
+
+    def test_a_full_round_is_not_retried(self):
+        bot = self.bot([40, 80, 100, 100], over_after = 60)
+        self.run_flow(bot)
+        # A fixed Builder Base army deploys once; the loop must not scan again after it.
+        bot._bb_trophy_deploy_stage2.assert_called_once()
 
     def test_no_deploy_while_stage_one_is_below_100(self):
         bot = self.bot([30, 60, 95, 99], over_after = 8)
@@ -103,6 +109,16 @@ class TrophyFlowTests(unittest.TestCase):
         self.run_flow(bot)
         bot._bb_surrender_and_return_home.assert_not_called()
         bot.input.click.assert_not_called()
+
+    def test_a_dropped_battle_back_home_ends_the_wait_at_once(self):
+        bot = self.bot([40], over_after = 999)
+        bot._handle_connection_error = Mock(return_value = False)
+        bot.vision.find_template.side_effect = (
+            lambda _frame, template, **_kwargs: (200, 1300) if template == 'attack.png' else (None, None))
+        self.run_flow(bot)
+        self.assertEqual(bot.window.screenshot.call_count, 1)
+        bot._bb_trophy_deploy_stage2.assert_not_called()
+        bot._bb_surrender_and_return_home.assert_not_called()
 
 
 if __name__ == '__main__':

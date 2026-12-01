@@ -1,6 +1,7 @@
 import time
+from pathlib import Path
 from app.core.battle_rewards import BattleRewards
-from app.core import bb_edge
+from app.core import bb_edge, bb_power_pekka
 import random
 import threading
 from typing import Callable, List, Optional, Tuple
@@ -43,6 +44,24 @@ _CHEST_TAP_TIMEOUT = 60
 _CHEST_AFTER_CONTINUE_SECONDS = 2.5
 _BB_BATTLE_MACHINE_TEMPLATE = 'battlemachine.png'
 _BB_FLYING_MACHINE_TEMPLATE = 'flyingmachine.png'
+# Builder Base method ids (see app/ui/qt/_constants.py).
+_BB_METHOD_BABY_DRAGON = 5
+_BB_METHOD_POWER_PEKKA = 6
+_BB_POWER_PEKKA_COPTER_TEMPLATE = 'battlecopter.png'
+_BB_POWER_PEKKA_TEMPLATE = 'powerpekka.png'
+# Stage 2 carries the surviving Pekkas over as darkened cards with a health bar.  The fresh
+# crop above scores ~0.43 on them; this face-only crop scores ~0.98 on survivors (and ~0.85
+# on a fresh card), so both templates are matched and merged by card slot.
+_BB_POWER_PEKKA_SURVIVOR_TEMPLATE = 'powerpekka_survivor.png'
+_BB_POWER_PEKKA_CARD_THRESHOLD = 0.80
+# _deploy_bb_power_pekka results.
+_BB_DEPLOY_OK = 'deployed'
+_BB_DEPLOY_NO_CARDS = 'no_cards'
+_BB_DEPLOY_SCOUT_FAILED = 'scout_failed'
+_BB_DEPLOY_BATTLE_OVER = 'battle_over'
+# Baby Dragon abilities: every deployed card (and the machine) is clicked again after this
+# cooldown.  Power P.E.K.K.A. never activates abilities.
+_BB_ABILITY_DELAY = (10.0, 20.0)
 _BB_GOLD_PRIORITISE_MIN_STARS = 2
 # Trophy prioritise: the battle is never ended early — stage 1 runs to 100%, the bot attacks
 # the second village (stage 2) with the cards the troop bar offers there, then waits for the
@@ -51,8 +70,19 @@ _BB_TROPHY_BATTLE_TIMEOUT = 330
 # Stage 2 starts once "Overall Damage" (bottom right) reads >= 100% on two reads in a row;
 # the camera then flies to the second village, so the deploy waits this long after it.
 _BB_TROPHY_STAGE2_SETTLE = 4.0
-_BB_TROPHY_MAX_STAGE2_DEPLOYS = 1
+# One successful stage-2 round deploys every ready card; a round that could not deploy is
+# retried.  The cap stops a broken read from looping forever.
+_BB_TROPHY_MAX_STAGE2_ROUNDS = 8
+_BB_TROPHY_MAX_STAGE2_FAILURES = 8
 _BB_TROPHY_REDEPLOY_WAIT = 6.0
+# Fast Forward: a green 1x/4x toggle that appears after 120 s of battle time.  The 1x crop is
+# the trigger; once it is gone the button is on 4x.  Clicking it again would toggle back to
+# 1x, so a check only clicks while the 1x art is actually on screen.
+_BB_FAST_FORWARD_TEMPLATE = 'bb_fastforward_1x.png'
+_BB_FAST_FORWARD_THRESHOLD = 0.85
+_BB_FAST_FORWARD_MAX_CLICKS = 3
+_BB_FAST_FORWARD_CLICK_WAIT = 0.8
+_BB_FAST_FORWARD_CHECK_INTERVAL = 2.0
 # "Overall Damage  ★★★ 106%": the percent only (fractions of the 16:9 frame, measured 2560x1440).
 _BB_DAMAGE_PERCENT_ROI = (0.925, 0.78, 0.99, 0.83)
 # Troop bar: one card per camp, 1st card centre x 0.1732, one card every 0.0659, icon at y 0.93.
@@ -69,10 +99,26 @@ _BB_CARD_TAP_DX = -0.006
 # White pixels in its box: ~0.32 with the button, 0.00 without (measured both stages).
 _BB_SWITCH_BOX = (-0.002, 0.945, 0.024, 0.968)   # x0, x1 from the slot centre; y0, y1
 _BB_SWITCH_MIN_WHITE = 0.15
-# Ready card: coloured and lit (measured sat ~130-143, val ~165); dead card: grey (sat 0);
-# empty dashed slot: dark (val < 60).
+# A deployable card has a saturated purple/blue header band (measured sat ~140-170,
+# val ~135-230); a spent or dead card has a grey header (sat 0) and a dark portrait, so the
+# header — not the art — tells whether the troop can still be dropped.  Empty slots are dark.
+_BB_CARD_HEADER_Y = (0.862, 0.892)
 _BB_CARD_READY_MIN_SAT = 60
 _BB_CARD_READY_MIN_VAL = 100
+# A card that has not been deployed yet keeps a bright portrait background; once the
+# troop is on the field the background dims while the header can stay coloured.  The
+# top-left corner of the portrait is the cleanest sample: it is background, not troop art
+# or the health bar.  Measured 2560x1440 live: sat ~164-175 / val ~190-214 before, sat
+# ~146-162 / val ~160-181 after (the saturation of a dimmed night-map card stays high, so
+# saturation cannot separate the states), sat ~0-20 / val ~113-132 when dead.  The old
+# sat>=158 / val>=160 pair read dimmed cards as still on the bar and re-tapped deployed
+# troops, firing their abilities.  Brightness is the separator; the saturation floor only
+# rejects grey/dead patches.  Retries must use this, or they tap an already deployed card
+# and fire its ability.
+_BB_CARD_PORTRAIT_Y = (0.913, 0.930)
+_BB_CARD_PORTRAIT_DX = (-0.026, -0.018)   # top-left background, clear of the troop art
+_BB_CARD_UNDEPLOYED_MIN_SAT = 100
+_BB_CARD_UNDEPLOYED_MIN_VAL = 186
 # Baby Dragon edge deploy (both stages): full zoom-out, read the red border while the game
 # shows it (a few seconds), one dragon per zone 2-8 tiles outside it, all within ~3 s.
 _BB_ZOOM_OUT_CLICKS = 10
@@ -82,19 +128,40 @@ _BB_BORDER_READ_GAP = 0.2
 # drop ~0.35 s per troop: 8 troops ~2.8 s, inside the 3 s window.
 _BB_CARD_SELECT_PAUSE = 0.22
 _BB_DEPLOY_CLICK_PAUSE = 0.12
-# Dragons still on the bar after the drop (switch button still there): dropped again, closer
-# to the border (2-3 tiles), away from the drops already made, until placed or these rounds
-# run out.
+# Cards whose portrait is still bright after the drop (troop not on the field) are dropped
+# again farther out from the border (6-8 tiles, clear of the red line), away from the drops
+# already made, until placed or these rounds run out.  A dropped card takes a second or two
+# to dim, so the check polls until the bright-card set stops shrinking: a fixed wait once
+# read five just-dropped cards as still on the bar and re-tapped them, firing their abilities.
 _BB_DEPLOY_RETRIES = 5
-_BB_DEPLOY_RETRY_DISTANCE = (2.0, 3.0)
+# Baby Dragon retries use the troop-switch button (gone as soon as the drop is taken), so
+# their old 2-3 tile retry distance is kept; Power P.E.K.K.A. retries 6-8 tiles out.
 _BB_DEPLOY_CHECK_WAIT = 0.35
-# Abilities: every deployed card clicked together, once, after a random cooldown.
-_BB_ABILITY_DELAY = (10.0, 20.0)
+_BB_DEPLOY_RETRY_DISTANCE = (2.0, 3.0)
+_BB_POWER_PEKKA_RETRY_DISTANCE = (6.0, 8.0)
+_BB_DEPLOY_SETTLE_POLL = 0.5
+_BB_DEPLOY_SETTLE_STABLE = 2   # polls with the same bright cards = dimming finished
+_BB_DEPLOY_SETTLE_EMPTY = 4    # polls with an empty bar before accepting it
+_BB_DEPLOY_SETTLE_TIMEOUT = 8.0
+# The fade starts 1-2 s after the drop.  Polling straight away saw the bar still fully
+# bright for two polls and returned before the fade, so the retry re-tapped every card
+# (and fired its ability).  Do not judge the bar until this grace has passed.
+_BB_DEPLOY_SETTLE_MIN = 3.0
+# Builder Battles open with a 1-minute scouting phase; Surrender only exists once it ends.
+_BB_SCOUT_PHASE_WAIT = 75
 _BB_RETURN_HOME_END_BATTLE_RETRIES = 5
 _STAR_BONUS_THRESHOLD = 0.75
 _TROOP_FAILURE_LIMIT = 4
 _TROOP_RETRY_WAIT_SECONDS = 15  # training is instant since the Mar 2025 "Clash Anytime" update — this only lets the UI settle
 _RELOAD_GRACE_SECONDS = 180  # let a quick phone check finish before reconnecting over it
+# Connection-lost dialog ("You have lost connection with the server... TRY AGAIN"): click the
+# link, give the client a few seconds to reconnect, and retry the normal action. A long
+# outage gets a cooldown after this many clicks instead of a click storm, then retries again.
+_CONNECTION_RETRY_TEMPLATE = 'tryagain.png'
+_CONNECTION_RETRY_THRESHOLD = 0.75
+_CONNECTION_RETRY_ATTEMPTS = 12
+_CONNECTION_RETRY_WAIT_SECONDS = 4.0
+_CONNECTION_RETRY_COOLDOWN_SECONDS = 60.0
 _WALL_BATCH_MAX_ADDS = 15
 _WALL_MENU_SCROLL_STEPS = 8  # OCR positions polled: as-opened + 7 wheel nudges down the list
 _WALL_MENU_WHEEL_CLICKS = 2  # ~3-4 rows per nudge; the OCR band spans the whole popup so a nudge cannot jump the Wall row past it
@@ -155,9 +222,11 @@ class Bot:
         self._loot_session_start_mono = 0
         self._loot_callback = None
         self._suppress_loot_negative_error_once = False
+        self._connection_retry_count = 0
+        self._connection_retry_resume_at = 0.0
 
     
-    def start(self, method, run_time_minutes, star_bonus = False, status_callback = None, loot_callback = None, multi_run_players = None, ranked_fill = False, upgrade_walls = False, earthquake_method = EARTHQUAKE_METHOD_CURVE, builder_base = False, loot_prioritise = 'both', wall_upgrade_threshold = 0, auto_upgrade = MODE_OFF, reserve_builders = 1, state_callback = None, upgrade_order = None, bb_wall_upgrade_threshold = 0):
+    def start(self, method, run_time_minutes, star_bonus = False, status_callback = None, loot_callback = None, multi_run_players = None, ranked_fill = False, upgrade_walls = False, earthquake_method = EARTHQUAKE_METHOD_CURVE, builder_base = False, loot_prioritise = 'both', wall_upgrade_threshold = 0, auto_upgrade = MODE_OFF, reserve_builders = 1, state_callback = None, upgrade_order = None, bb_wall_upgrade_threshold = 0, bb_options = None):
         '''Starts the bot loop. With ``multi_run_players``, runs a full session per enabled player.
         ``run_time_minutes <= 0`` (single Home Village runs only) means UNLIMITED — farm,
         upgrade and idle until the user stops the bot ("run until maxed").'''
@@ -172,11 +241,15 @@ class Bot:
         self._emit_loot_update()
         self.running = True
         self.stop_event.clear()
+        self._connection_retry_count = 0
+        self._connection_retry_resume_at = 0.0
         unlimited = not star_bonus and multi_run_players is None and int(run_time_minutes or 0) <= 0
         duration = 900 if star_bonus else (0 if unlimited else max(1, int(run_time_minutes)) * 60)
         mr = multi_run_players is not None
         self._builder_base = builder_base
         self._loot_prioritise = loot_prioritise
+        self._method = int(method or 0)
+        self._bb_options = dict(bb_options or {})
         self._wall_upgrade_threshold = max(0, int(wall_upgrade_threshold or 0))
         self._bb_wall_upgrade_threshold = max(0, int(bb_wall_upgrade_threshold or 0))
         self._auto_upgrade_mode = auto_upgrade if auto_upgrade in AUTO_UPGRADE_MODES else MODE_OFF
@@ -184,7 +257,7 @@ class Bot:
         self._reserve_builders = max(0, int(reserve_builders or 0))
         self._upgrade_order = upgrade_order
         self._advisor = None  # one UpgradeAdvisor per session (it holds execution cooldowns)
-        logger.info(f'''Bot started. Method: {method}, Time: {'unlimited' if unlimited else f'{run_time_minutes}m'}, StarBonus: {star_bonus}, MultiRun: {mr}, RankedFill: {ranked_fill}, UpgradeWalls: {upgrade_walls}, WallThreshold: {self._wall_upgrade_threshold}, BBWallThreshold: {self._bb_wall_upgrade_threshold}, AutoUpgrade: {self._auto_upgrade_mode}, ReserveBuilders: {self._reserve_builders}, Earthquake: {earthquake_method}, BuilderBase: {builder_base}, LootPrioritise: {loot_prioritise}''')
+        logger.info(f'''Bot started. Method: {method}, Time: {'unlimited' if unlimited else f'{run_time_minutes}m'}, StarBonus: {star_bonus}, MultiRun: {mr}, RankedFill: {ranked_fill}, UpgradeWalls: {upgrade_walls}, WallThreshold: {self._wall_upgrade_threshold}, BBWallThreshold: {self._bb_wall_upgrade_threshold}, AutoUpgrade: {self._auto_upgrade_mode}, ReserveBuilders: {self._reserve_builders}, Earthquake: {earthquake_method}, BuilderBase: {builder_base}, LootPrioritise: {loot_prioritise}, BBOptions: {self._bb_options}''')
 
         try:
 
@@ -203,7 +276,7 @@ class Bot:
                     self._check_stop()
             elif self._builder_base:  # [recovered: decompiler nested this single-run block inside the multi-run `if`]
                 self._ensure_correct_village(builder_base = True)
-                self._run_builder_base_loop(duration, star_bonus = star_bonus, upgrade_walls = upgrade_walls)
+                self._run_builder_base_loop(duration, star_bonus = star_bonus, upgrade_walls = upgrade_walls, method = method)
             else:
                 self._ensure_correct_village(builder_base = False)
                 self._run_loop(method, duration, star_bonus, ranked_fill, upgrade_walls)
@@ -927,6 +1000,8 @@ deselect, which would eat the upcoming Attack click.'''
         if frame is None:
             return None
         self._update_config_size(frame)
+        if self._handle_connection_error(frame):
+            return None
         state = read_village_state(frame)
         self._emit_village_state(state, 'farming')
         if state is None:
@@ -1596,12 +1671,54 @@ deselect, which would eat the upcoming Attack click.'''
         self._upgrade_walls_pick_resource_and_okay()
 
     
+    def _handle_connection_error(self, frame):
+        '''Click TRY AGAIN when Clash of Clans shows its "Connection lost" dialog.
+
+        The dialog is modal, so every other match/click sees a dead screen; without this
+        the bot would time out mid-attack or sit on the home screen.  A short blip clears
+        with one click.  A long outage gets a cooldown after
+        ``_CONNECTION_RETRY_ATTEMPTS`` clicks instead of a click storm, then retries
+        again.  Returns True when the dialog was on the frame and the caller should take
+        a fresh screenshot.
+        '''
+        template = _CONNECTION_RETRY_TEMPLATE
+        if not get_template_path(template).exists():
+            return False
+        (x, y) = self.vision.find_template(frame, template, threshold = _CONNECTION_RETRY_THRESHOLD)
+        if not x:
+            count = getattr(self, '_connection_retry_count', 0)
+            if count:
+                logger.info('Connection restored after %d TRY AGAIN click(s)', count)
+            self._connection_retry_count = 0
+            self._connection_retry_resume_at = 0.0
+            return False
+        now = time.monotonic()
+        resume_at = getattr(self, '_connection_retry_resume_at', 0.0)
+        if now < resume_at:
+            self.stop_event.wait(min(1.0, resume_at - now))
+            return True
+        count = getattr(self, '_connection_retry_count', 0) + 1
+        logger.warning('Connection lost: clicking TRY AGAIN (attempt %d/%d)', count, _CONNECTION_RETRY_ATTEMPTS)
+        self.input.click(x, y, pause = 0.2)
+        if count >= _CONNECTION_RETRY_ATTEMPTS:
+            self._connection_retry_count = 0
+            self._connection_retry_resume_at = time.monotonic() + _CONNECTION_RETRY_COOLDOWN_SECONDS
+            logger.warning('Connection lost: %d TRY AGAIN click(s) did not restore the game — pausing %ds before retrying',
+                           _CONNECTION_RETRY_ATTEMPTS, int(_CONNECTION_RETRY_COOLDOWN_SECONDS))
+        else:
+            self._connection_retry_count = count
+        self.stop_event.wait(_CONNECTION_RETRY_WAIT_SECONDS)
+        return True
+
+    
     def _dismiss_okay_or_exit_on_frame(self, frame):
         '''If ``okay.png``, ``exit.png``, or a known dialog-specific control is visible,
         click it. Returns True if dismissed. The Daily Reward popup (blocked the bot a
         whole night) must be CLAIMED before its X works ("Claim reward first!"), so the
         green Claim button outranks its grey X; both have their own art (exit.png does
         not match).'''
+        if self._handle_connection_error(frame):
+            return True
         names = ['okay.png', 'exit.png']
         for extra in ('claim_btn.png', 'dailyreward_x.png', 'needgold_x.png'):
             if get_template_path(extra).exists():
@@ -1626,6 +1743,8 @@ deselect, which would eat the upcoming Attack click.'''
                     return (None, None)
                 continue
             self._update_config_size(frame)
+            if self._handle_connection_error(frame):
+                continue
             if self._handle_chest_screens(frame):
                 continue
             if self._dismiss_okay_or_exit_on_frame(frame):
@@ -1729,8 +1848,11 @@ deselect, which would eat the upcoming Attack click.'''
         return None
 
     
-    def _run_builder_base_loop(self, duration_seconds, star_bonus = False, upgrade_walls = False):
-        '''Builder Base farming: Attack → Find Now → Baby Dragon deploy → end battle or surrender → Return Home.'''
+    def _run_builder_base_loop(self, duration_seconds, star_bonus = False, upgrade_walls = False, method = _BB_METHOD_BABY_DRAGON):
+        '''Builder Base farming: Attack → Find Now → troop deploy → end battle or surrender → Return Home.
+
+        ``method`` 5 is the Baby Dragon flow; 6 is the Power P.E.K.K.A. flow (Copter first,
+        then the Pekkas split over the outer ground defenses).'''
         start_time = time.time()
         # Wall prices are per village: never carry Home Village levels into the BB.
         self._wall_costs = set()
@@ -1739,6 +1861,9 @@ deselect, which would eat the upcoming Attack click.'''
         self._bb_wall_probed = False
         self._bb_wall_probe_tries = 0
         cb = getattr(self, '_status_callback', None)
+        power_pekka = int(method or 0) == _BB_METHOD_POWER_PEKKA
+        if power_pekka and not self._bb_power_pekka_preflight():
+            return None
         if self.stop_event.wait(1):
             return None
         frame = self.window.screenshot()
@@ -1756,7 +1881,7 @@ deselect, which would eat the upcoming Attack click.'''
                 cb(msg)
             return None
         # duration_seconds == 0 → unlimited ("run until maxed"): only Stop ends the run.
-        no_dragon_failures = 0
+        no_troop_failures = 0
         while duration_seconds <= 0 or time.time() - start_time < duration_seconds:
             self._check_stop()
             self._bb_dismiss_star_bonus()
@@ -1775,43 +1900,75 @@ deselect, which would eat the upcoming Attack click.'''
                 logger.warning('Builder Base: findnow.png not found')
                 continue
             self.input.click(fx, fy, pause = 0.15)
-            (bx, by) = self._wait_for_image('babydragon.png', timeout = 30, error = False)
-            if not bx:
-                msg = 'Builder Base: babydragon.png not found after Find Now'
-                logger.warning(msg)
-                if cb:
-                    cb(msg)
-                no_dragon_failures += 1
-                if self._bb_handle_no_dragon(no_dragon_failures, duration_seconds):
-                    return None
-                if no_dragon_failures >= _TROOP_FAILURE_LIMIT:
-                    no_dragon_failures = 0  # run until maxed backed off: count again
-                continue
-            frame = self.window.screenshot()
-            if frame is None:
-                # No capture (window lost / minimised): pause instead of spinning.
-                if self.stop_event.wait(0.5):
-                    return None
-                continue
-            self._update_config_size(frame)
-            if not self._deploy_bb_baby_dragons(frame):
-                logger.warning('Builder Base: no Baby Dragon card on the bar / deploy failed')
-                no_dragon_failures += 1
-                if self._bb_handle_no_dragon(no_dragon_failures, duration_seconds):
-                    return None
-                if no_dragon_failures >= _TROOP_FAILURE_LIMIT:
-                    no_dragon_failures = 0  # run until maxed backed off: count again
-                continue
-            no_dragon_failures = 0
-            self._bb_attacks_done = getattr(self, '_bb_attacks_done', 0) + 1
-            if self._loot_prioritise == 'elixir':
-                self._bb_surrender_and_return_home()
-            elif self._loot_prioritise == 'gold':
-                self._bb_gold_prioritise_end_battle_and_return_home()
-            elif self._loot_prioritise == 'trophy':
-                self._bb_trophy_play_both_stages_and_return_home()
+            if power_pekka:
+                frame = self._bb_wait_for_power_pekka_cards(timeout = 30)
+                if frame is None:
+                    msg = 'Builder Base: Battle Copter / Power P.E.K.K.A. cards not found after Find Now'
+                    logger.warning(msg)
+                    if cb:
+                        cb(msg)
+                    no_troop_failures += 1
+                    if self._bb_handle_no_dragon(no_troop_failures, duration_seconds, label = 'Power P.E.K.K.A.'):
+                        return None
+                    if no_troop_failures >= _TROOP_FAILURE_LIMIT:
+                        no_troop_failures = 0  # run until maxed backed off: count again
+                    continue
+                outcome = self._deploy_bb_power_pekka(frame)
+                if outcome == _BB_DEPLOY_BATTLE_OVER:
+                    logger.info('Builder Base: battle ended during deployment - returning to the village')
+                    self._bb_recover_from_battle()
+                    continue
+                if outcome != _BB_DEPLOY_OK:
+                    no_troop_failures += 1
+                    if outcome == _BB_DEPLOY_NO_CARDS:
+                        if self._bb_handle_no_dragon(no_troop_failures, duration_seconds, label = 'Power P.E.K.K.A.'):
+                            return None
+                    elif self._bb_handle_scout_failure(no_troop_failures, duration_seconds):
+                        return None
+                    if no_troop_failures >= _TROOP_FAILURE_LIMIT:
+                        no_troop_failures = 0  # run until maxed backed off: count again
+                    continue
+                no_troop_failures = 0
+                self._bb_attacks_done = getattr(self, '_bb_attacks_done', 0) + 1
+                self._bb_finish_power_pekka_battle()
             else:
-                self._bb_end_battle_and_return_home()
+                (bx, by) = self._wait_for_image('babydragon.png', timeout = 30, error = False)
+                if not bx:
+                    msg = 'Builder Base: babydragon.png not found after Find Now'
+                    logger.warning(msg)
+                    if cb:
+                        cb(msg)
+                    no_troop_failures += 1
+                    if self._bb_handle_no_dragon(no_troop_failures, duration_seconds):
+                        return None
+                    if no_troop_failures >= _TROOP_FAILURE_LIMIT:
+                        no_troop_failures = 0  # run until maxed backed off: count again
+                    continue
+                frame = self.window.screenshot()
+                if frame is None:
+                    # No capture (window lost / minimised): pause instead of spinning.
+                    if self.stop_event.wait(0.5):
+                        return None
+                    continue
+                self._update_config_size(frame)
+                if not self._deploy_bb_baby_dragons(frame):
+                    logger.warning('Builder Base: no Baby Dragon card on the bar / deploy failed')
+                    no_troop_failures += 1
+                    if self._bb_handle_no_dragon(no_troop_failures, duration_seconds):
+                        return None
+                    if no_troop_failures >= _TROOP_FAILURE_LIMIT:
+                        no_troop_failures = 0  # run until maxed backed off: count again
+                    continue
+                no_troop_failures = 0
+                self._bb_attacks_done = getattr(self, '_bb_attacks_done', 0) + 1
+                if self._loot_prioritise == 'elixir':
+                    self._bb_surrender_and_return_home()
+                elif self._loot_prioritise == 'gold':
+                    self._bb_gold_prioritise_end_battle_and_return_home()
+                elif self._loot_prioritise == 'trophy':
+                    self._bb_trophy_play_both_stages_and_return_home()
+                else:
+                    self._bb_end_battle_and_return_home()
             self._bb_collect_elixir_cart_after_attack()
             if star_bonus and self._is_bb_star_bonus_finished():
                 logger.info('Builder Base star bonus finished (bstar.png no longer visible). Stopping.')
@@ -1821,23 +1978,45 @@ deselect, which would eat the upcoming Attack click.'''
         return None
 
     
-    def _bb_handle_no_dragon(self, failures, duration_seconds):
-        '''A battle opened without a usable Baby Dragon: leave it now (End Battle /
+    def _bb_handle_no_dragon(self, failures, duration_seconds, label = 'Baby Dragon'):
+        '''A battle opened without a usable troop card: leave it now (End Battle /
         Surrender) instead of letting the next loop wait for a Battle button that is not
         there (live: 3.5 minutes stuck). True = stop the run. After _TROOP_FAILURE_LIMIT
-        in a row the army has no dragons: a timed run stops, run-until-maxed backs off
+        in a row the army has no usable cards: a timed run stops, run-until-maxed backs off
         like the Home Village does.'''
         self._bb_recover_from_battle()
         if failures < _TROOP_FAILURE_LIMIT:
             return False
         cb = getattr(self, '_status_callback', None)
         if duration_seconds > 0:
-            msg = f'''Builder Base: no Baby Dragon {failures} times in a row — stopping. Check the Builder Base army.'''
+            msg = f'''Builder Base: no {label} {failures} times in a row — stopping. Check the Builder Base army.'''
             logger.warning(msg)
             if cb:
                 cb(msg)
             return True
-        msg = f'''Builder Base: no Baby Dragon {failures} times in a row — backing off {_IDLE_RECHECK_SECONDS // 60}m, then retrying (run until maxed).'''
+        msg = f'''Builder Base: no {label} {failures} times in a row — backing off {_IDLE_RECHECK_SECONDS // 60}m, then retrying (run until maxed).'''
+        logger.warning(msg)
+        if cb:
+            cb(msg)
+        return self.stop_event.wait(_IDLE_RECHECK_SECONDS)
+
+    
+    def _bb_handle_scout_failure(self, failures, duration_seconds):
+        '''The Power P.E.K.K.A. scout gate refused to deploy (missing template pack, no
+        visible air defense, or no safe Copter spot). The battle was already left by
+        _bb_power_pekka_abort; this only applies the same stop/backoff policy as a missing
+        troop card.'''
+        if failures < _TROOP_FAILURE_LIMIT:
+            return False
+        cb = getattr(self, '_status_callback', None)
+        reason = getattr(self, '_bb_last_failure_reason', 'layout or air defenses unreadable')
+        if duration_seconds > 0:
+            msg = f'''Builder Base: Power P.E.K.K.A. scout gate blocked {failures} attacks in a row — stopping. Last reason: {reason}'''
+            logger.warning(msg)
+            if cb:
+                cb(msg)
+            return True
+        msg = f'''Builder Base: Power P.E.K.K.A. scout gate blocked {failures} attacks in a row — backing off {_IDLE_RECHECK_SECONDS // 60}m, then retrying. Last reason: {reason}'''
         logger.warning(msg)
         if cb:
             cb(msg)
@@ -1878,6 +2057,8 @@ deselect, which would eat the upcoming Attack click.'''
             frame = self.window.screenshot()
             if not frame is None:  # [recovered: decompiler turned this `if` into a `while` and made the return unconditional]
                 self._update_config_size(frame)
+                if self._handle_connection_error(frame):
+                    continue
                 roi = VisionService.top_right_quadrant_region(frame)
                 for template in _BB_FULL_ELIXIR_CART_TEMPLATES:
                     (x, y) = self.vision.find_template(frame, template, threshold = 0.8, region = roi)
@@ -1896,6 +2077,8 @@ Okay button. Returns True when the popup was found and closed.'''
             if frame is None:
                 return False
             self._update_config_size(frame)
+            if self._handle_connection_error(frame):
+                continue
             (tx, ty) = self.vision.find_template(frame, _BB_STAR_BONUS_POPUP_TEMPLATE)
             if not tx:
                 return False
@@ -1948,8 +2131,14 @@ Okay button. Returns True when the popup was found and closed.'''
             frame = self.window.screenshot()
             if frame is not None:
                 self._update_config_size(frame)
+                if self._handle_connection_error(frame):
+                    continue
                 last = frame
                 hull = bb_edge.border_hull(frame)
+                if hull is None:
+                    hull = bb_edge.mask_hull(frame)
+                    if hull is not None:
+                        logger.debug('Builder Base: red border read from the red mask (Hough missed it)')
                 if hull is not None:
                     n = len(bb_edge.border_segments(frame))
                     if n > best_n:
@@ -2011,12 +2200,14 @@ Okay button. Returns True when the popup was found and closed.'''
         '''Each dragon on its own spot outside ``hull``, spread evenly around the village and
         at least a few tiles from the others (see bb_edge.drop_points); each card selected
         explicitly then dropped; the machine goes with one of the dragons. False when no spot
-        is free.'''
+        is free, None when a drop was aborted (stop, lost capture or battle over).'''
         drops = bb_edge.drop_points(frame, hull, len(cards))
         if not drops:
             return False
         started = time.time()
-        self._bb_tap_cards_onto(cards, drops)
+        if not self._bb_tap_cards_onto(cards, drops):
+            logger.info('Builder Base (%s): deploy aborted - not tapping the machine', label)
+            return None
         if machine is not None:
             (px, py) = random.choice(drops)
             self.input.click(machine[0], machine[1], pause = _BB_CARD_SELECT_PAUSE, rand = False)
@@ -2025,17 +2216,89 @@ Okay button. Returns True when the popup was found and closed.'''
         self._bb_redeploy_missed(frame, hull, cards, label, drops)
         return True
 
-    def _bb_tap_cards_onto(self, cards, drops):
+    def _bb_click_card_and_drop(self, card, point, select = True, guard_undeployed = False):
+        '''Tap ``card`` (unless it is already selected) and then ``point``.
+
+        A connection dialog can open between the two clicks and swallow the drop.  The
+        screenshot between them catches it, clicks TRY AGAIN and selects the card again
+        instead of dropping blindly on the modal.  ``guard_undeployed`` refuses to tap a
+        card whose portrait already dimmed: in Builder Base a tap on a deployed troop's
+        card fires its ability.  Returns False only when the bot is stopping or the window
+        cannot be captured.'''
+        while True:
+            self._check_stop()
+            if select:
+                if guard_undeployed:
+                    shot = self.window.screenshot()
+                    if shot is None:
+                        # Without a frame the portrait cannot be checked; a blind tap on
+                        # a deployed card would fire its ability.  Wait and retry the
+                        # guard instead of clicking.
+                        if self.stop_event.wait(0.3):
+                            return False
+                        continue
+                    self._update_config_size(shot)
+                    if self._handle_connection_error(shot):
+                        # The dialog swallowed the tap: wait for it to clear and check
+                        # the same card again instead of tapping the card behind it.
+                        continue
+                    slot_x = self._bb_card_slot_x(card[0], shot.shape[1])
+                    undeployed = self._bb_card_undeployed(shot, slot_x)
+                    if not undeployed:
+                        if self.vision.find_template(shot, 'attack.png', region = VisionService.bottom_half_region(shot))[0]:
+                            # The bar is gone because the battle ended (server drop),
+                            # not because this card was deployed: do not count it.
+                            logger.info('Builder Base: battle is over before the drop - leaving it')
+                            return False
+                        logger.info('Builder Base: card at x=%d is already deployed — not tapping it (ability stays unused)', card[0])
+                        return True
+                self.input.click(card[0], card[1], pause = _BB_CARD_SELECT_PAUSE, rand = False)
+            shot = self.window.screenshot()
+            if shot is None:
+                if self.stop_event.wait(0.3):
+                    return False
+                select = True
+                continue
+            self._update_config_size(shot)
+            if self._handle_connection_error(shot):
+                logger.info('Builder Base: connection lost before a drop - selecting the card again')
+                select = True
+                continue
+            if self.vision.find_template(shot, 'attack.png', region = VisionService.bottom_half_region(shot))[0]:
+                # The battle was dropped (server restart/disconnect) and the village is back:
+                # do not tap a drop point on the home screen.
+                logger.info('Builder Base: battle is over before the drop - leaving it')
+                return False
+            self.input.click(point[0], point[1], pause = _BB_DEPLOY_CLICK_PAUSE, rand = False)
+            return True
+
+    def _bb_battle_over_now(self, frame = None):
+        '''True when the Battle button is visible: a dropped/ended battle is back home.'''
+        if frame is None:
+            frame = self.window.screenshot()
+            if frame is None:
+                return False
+            self._update_config_size(frame)
+            if self._handle_connection_error(frame):
+                return False
+        return bool(self.vision.find_template(
+            frame, 'attack.png', region = VisionService.bottom_half_region(frame))[0])
+
+    def _bb_tap_cards_onto(self, cards, drops, guard_undeployed = False):
+        '''Tap each card and drop point.  False when a drop was aborted (stop, lost window,
+        connection dialog that never cleared, or the battle ended); True when every pair
+        was handled.'''
         for ((cx, cy), (px, py)) in zip(cards, drops):
             self._check_stop()
-            self.input.click(cx, cy, pause = _BB_CARD_SELECT_PAUSE, rand = False)
-            self.input.click(px, py, pause = _BB_DEPLOY_CLICK_PAUSE, rand = False)
+            if not self._bb_click_card_and_drop((cx, cy), (px, py), guard_undeployed = guard_undeployed):
+                return False
+        return True
 
     def _bb_redeploy_missed(self, frame, hull, cards, label, drops = ()):
         '''Dragons the game did not take (card still showing its switch button) are dropped
         again 2-3 tiles out, away from every spot used so far (``drops``), round after round,
         until all are on the field. Survivors carried into stage 2 have no switch button and
-        are not checked.'''
+        are not checked.  Dragon abilities are fired after the deploy, not here.'''
         used = list(drops)
         half_step = _BB_CARD_SLOT_STEP * frame.shape[1] / 2
         for attempt in range(1, _BB_DEPLOY_RETRIES + 1):
@@ -2044,7 +2307,9 @@ Okay button. Returns True when the popup was found and closed.'''
             shot = self.window.screenshot()
             if shot is None:
                 return None
-            missed = [c for c in self._bb_undeployed_slots(shot) if any(abs(c[0] - d[0]) <= half_step for d in cards)]
+            self._update_config_size(shot)
+            missed = [c for c in self._bb_undeployed_slots(shot)
+                      if any(abs(c[0] - d[0]) <= half_step for d in cards)]
             if not missed:
                 if attempt > 1:
                     logger.info('Builder Base (%s): every dragon placed after %d retry round(s)', label, attempt - 1)
@@ -2053,15 +2318,193 @@ Okay button. Returns True when the popup was found and closed.'''
                      or bb_edge.drop_points(frame, hull, len(missed), avoid = used))
             if not retry:
                 break
-            logger.info('Builder Base (%s): %d dragon(s) still on the bar — retry %d/%d', label, len(missed), attempt, _BB_DEPLOY_RETRIES)
-            self._bb_tap_cards_onto(missed, retry)
+            logger.info('Builder Base (%s): %d dragon(s) still on the bar - retry %d/%d',
+                        label, len(missed), attempt, _BB_DEPLOY_RETRIES)
+            if not self._bb_tap_cards_onto(missed, retry):
+                return None
             used += retry
         if self.stop_event.wait(_BB_DEPLOY_CHECK_WAIT):
             return None
         shot = self.window.screenshot()
-        left = 0 if shot is None else len([c for c in self._bb_undeployed_slots(shot) if any(abs(c[0] - d[0]) <= half_step for d in cards)])
+        left = 0 if shot is None else len([c for c in self._bb_undeployed_slots(shot)
+                                            if any(abs(c[0] - d[0]) <= half_step for d in cards)])
         if left:
-            logger.warning('Builder Base (%s): %d dragon(s) still not placed after %d retries', label, left, _BB_DEPLOY_RETRIES)
+            logger.warning('Builder Base (%s): %d dragon(s) still not placed after %d retries',
+                           label, left, _BB_DEPLOY_RETRIES)
+        return None
+
+    @staticmethod
+    def _bb_card_slot_x(card_x, frame_width):
+        '''Slot centre behind a card tap point (the tap sits a little left of the centre).
+
+        Snapped to the same grid as ``_bb_ready_card_slots``: deriving the centre by
+        subtracting the tap offset can land one pixel off, and the portrait check must
+        sample exactly the patch the card scan used.'''
+        index = round((card_x / frame_width - _BB_CARD_SLOT_X0 - _BB_CARD_TAP_DX)
+                      / _BB_CARD_SLOT_STEP)
+        if 0 <= index < _BB_CARD_SLOTS:
+            return int((_BB_CARD_SLOT_X0 + index * _BB_CARD_SLOT_STEP) * frame_width)
+        return int(card_x - _BB_CARD_TAP_DX * frame_width)
+
+    @classmethod
+    def _bb_card_undeployed(cls, frame, slot_x):
+        '''True while the card's portrait background is still bright (troop on the bar).
+
+        The header stays coloured while a deployed troop is alive, so it cannot tell a
+        card that was already dropped from one still waiting.  The portrait background
+        dims as soon as the troop is on the field (measured live at the top-left corner:
+        sat ~164-175 / val ~190-214 before, sat ~146-162 / val ~160-181 after, sat ~0-20
+        when dead).  Brightness is the separator; a dimmed night-map card keeps a high
+        saturation, so the old sat threshold misread it as still on the bar.  This is also
+        the only safe way to avoid re-tapping a deployed card: a tap on a deployed Builder
+        Base troop fires its ability.'''
+        import cv2
+        (h, w) = frame.shape[:2]
+        (dx0, dx1) = _BB_CARD_PORTRAIT_DX
+        (y0, y1) = _BB_CARD_PORTRAIT_Y
+        patch = frame[int(y0 * h):int(y1 * h),
+                      max(0, int(slot_x + dx0 * w)):min(w, int(slot_x + dx1 * w))]
+        if patch.size == 0:
+            return False
+        hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+        return (float(hsv[:, :, 1].mean()) >= _BB_CARD_UNDEPLOYED_MIN_SAT
+                and float(hsv[:, :, 2].mean()) >= _BB_CARD_UNDEPLOYED_MIN_VAL)
+
+    def _bb_missed_card_points(self, frame, cards):
+        '''Tap points of ``cards`` whose troop is still on the bar (bright portrait
+        background = not deployed).  A dropped card dims even while its troop stays alive,
+        so this is the game's own confirmation that the drop was taken.'''
+        (h, w) = frame.shape[:2]
+        return [card for card in cards
+                if self._bb_card_undeployed(frame, self._bb_card_slot_x(card[0], w))]
+
+    def _bb_settle_card_states(self, cards, timeout = _BB_DEPLOY_SETTLE_TIMEOUT, min_wait = None):
+        '''Screenshot the troop bar until the set of bright (undeployed) cards stops
+        shrinking.
+
+        A dropped card takes a second or two to start dimming, and a few more to finish.
+        Checking right after the drop read just-dropped cards as still on the bar, and the
+        retry tapped them again - a tap on a deployed Builder Base troop fires its ability.
+        Wait ``min_wait`` seconds for the fade to start, then poll until the same bright set
+        is seen twice in a row (the fade finished), the game shows "All forces deployed", or
+        the bar has stayed empty for a moment.  Returns the settled screenshot, or None when
+        the bot stops.'''
+        if min_wait is None:
+            min_wait = _BB_DEPLOY_SETTLE_MIN
+        start = time.time()
+        deadline = start + min_wait + timeout
+        grace_end = start + min_wait
+        shot = None
+        previous = None
+        stable = 0
+        empty = 0
+        bright = ()
+        while time.time() < deadline:
+            if self.stop_event.wait(_BB_DEPLOY_SETTLE_POLL):
+                return None
+            shot = self.window.screenshot()
+            if shot is None:
+                continue
+            self._update_config_size(shot)
+            if self._handle_connection_error(shot):
+                # A connection blip is not a failed retry: keep polling the same cards and
+                # give the bar time to settle again after the dialog clears.
+                previous = None
+                stable = 0
+                empty = 0
+                now = time.time()
+                grace_end = now + min_wait
+                deadline = now + min_wait + timeout
+                continue
+            if self._bb_all_forces_deployed(shot):
+                logger.info('Builder Base settle: all forces deployed after %.1fs', time.time() - start)
+                return shot
+            if time.time() < grace_end:
+                continue  # the fade has not started yet: a bright bar means nothing
+            bright = tuple(card[0] for card in self._bb_missed_card_points(shot, cards))
+            if not bright:
+                previous = None
+                stable = 0
+                empty += 1
+                if empty >= _BB_DEPLOY_SETTLE_EMPTY:
+                    logger.info('Builder Base settle: bar empty after %.1fs', time.time() - start)
+                    return shot
+                continue
+            empty = 0
+            if bright == previous:
+                stable += 1
+                if stable >= _BB_DEPLOY_SETTLE_STABLE:
+                    logger.info('Builder Base settle: %d bright after %.1fs (x=%s)',
+                                len(bright), time.time() - start, list(bright))
+                    return shot
+            else:
+                previous = bright
+                stable = 0
+        logger.info('Builder Base settle: timeout after %.1fs (%d bright, x=%s)',
+                    time.time() - start, len(bright), list(bright))
+        return shot
+
+    def _bb_redeploy_missed_cards(self, frame, hull, cards, label, drops = (), noun = 'troop',
+                                  guard_undeployed = False):
+        '''Generic version of the missed-drop retry: a card whose portrait is still bright
+        was not deployed; drop it again 6-8 tiles out (clear of the red deploy line and the
+        spots used so far).  The card states are polled until the deploy dimming settles, so
+        a just-dropped card is never tapped again (that would fire its ability).  Returns the
+        tap points still on the bar ([] when every card was taken, None when the check was
+        interrupted, ``_BB_DEPLOY_BATTLE_OVER`` when the battle vanished mid-retry).'''
+        used = list(drops)
+        last_retry = []
+        attempt = 0
+        while attempt < _BB_DEPLOY_RETRIES:
+            shot = self._bb_settle_card_states(cards)
+            if shot is None:
+                return None
+            if self._bb_battle_over_now(shot):
+                logger.info('Builder Base (%s): battle ended during the retry - leaving it', label)
+                return _BB_DEPLOY_BATTLE_OVER
+            if self._bb_all_forces_deployed(shot):
+                logger.info('Builder Base (%s): all forces deployed', label)
+                return []
+            missed = self._bb_missed_card_points(shot, cards)
+            if not missed:
+                if attempt > 0:
+                    logger.info('Builder Base (%s): every %s placed after %d retry round(s)', label, noun, attempt)
+                return []
+            retry = (bb_edge.drop_points(frame, hull, len(missed), distance = _BB_POWER_PEKKA_RETRY_DISTANCE, avoid = used)
+                     or bb_edge.drop_points(frame, hull, len(missed), avoid = used))
+            if not retry:
+                break
+            attempt += 1
+            last_retry = retry
+            logger.info('Builder Base (%s): %d %s(s) still on the bar (x=%s) - retry %d/%d',
+                        label, len(missed), noun, [point[0] for point in missed], attempt, _BB_DEPLOY_RETRIES)
+            if not self._bb_tap_cards_onto(missed, retry, guard_undeployed = guard_undeployed):
+                # A drop was aborted (battle over, window lost or stopping).  Distinguish a
+                # battle that vanished from a transient capture failure: the caller must not
+                # count a home screen as a successful deployment.
+                abort_shot = self.window.screenshot()
+                if abort_shot is not None:
+                    self._update_config_size(abort_shot)
+                    if self._bb_battle_over_now(abort_shot):
+                        logger.info('Builder Base (%s): battle ended during the retry - leaving it', label)
+                        return _BB_DEPLOY_BATTLE_OVER
+                return None
+            used += retry
+        shot = self._bb_settle_card_states(cards)
+        if shot is None:
+            return None
+        if self._bb_battle_over_now(shot):
+            logger.info('Builder Base (%s): battle ended during the retry - leaving it', label)
+            return _BB_DEPLOY_BATTLE_OVER
+        if self._bb_all_forces_deployed(shot):
+            logger.info('Builder Base (%s): all forces deployed', label)
+            return []
+        left = self._bb_missed_card_points(shot, cards)
+        if left:
+            logger.warning('Builder Base (%s): %d %s(s) still not placed after %d retries (card x=%s, last retry %s)',
+                           label, len(left), noun, attempt,
+                           [point[0] for point in left], last_retry)
+        return left
 
     def _bb_activate_abilities(self, cards, machine):
         '''After a random 10-20 s cooldown, click every deployed card (and the machine) together.'''
@@ -2087,16 +2530,25 @@ Okay button. Returns True when the popup was found and closed.'''
         (cards, machine) = self._bb_dragon_cards(shot)
         if not cards:
             return False
-        if hull is None or not self._bb_drop_troops(shot, hull, cards, machine, 'stage 1'):
-            logger.warning('Builder Base: red border not found — using the diamond deploy')
+        if hull is None:
+            logger.warning('Builder Base: red border not found - using the diamond deploy')
+            return self._deploy_bb_baby_dragons_diamond(shot)
+        dropped = self._bb_drop_troops(shot, hull, cards, machine, 'stage 1')
+        if dropped is None:
+            # The battle ended or the window was lost mid-batch: do not tap a fallback
+            # point on whatever is on screen (home, modal or a stopped capture).
+            logger.info('Builder Base: stage-1 deploy aborted - not falling back to the diamond deploy')
+            return False
+        if not dropped:
+            logger.warning('Builder Base: no free drop spot - using the diamond deploy')
             return self._deploy_bb_baby_dragons_diamond(shot)
         if self._loot_prioritise != 'elixir':
             self._bb_activate_abilities(cards, machine)
         return True
 
     def _deploy_bb_baby_dragons_diamond(self, frame):
-        '''Fallback: find all Baby Dragon icons, deploy evenly on the diamond edges, wait a random
-        10-20 s, then re-click saved icons (abilities).'''
+        '''Fallback: find all Baby Dragon icons and deploy them evenly on the diamond edges,
+        then activate their abilities after the same 10-20 s cooldown.'''
         strategy = AttackStrategy(self.input, self.vision, self.config, self.stop_event)
         roi = VisionService.bottom_half_region(frame)
         centers = VisionService.find_all_template_centers(frame, 'babydragon.png', region = roi, max_matches = 12, suppress_pad_frac = _BB_TEMPLATE_SUPPRESS_PAD)
@@ -2119,12 +2571,363 @@ Okay button. Returns True when the popup was found and closed.'''
         return True
 
     
+    def _bb_power_pekka_preflight(self):
+        '''Check the card templates and the defense template pack before entering a battle.
+        Missing assets are a reported stop, not a reason to deploy blind.'''
+        missing = []
+        for template in (_BB_POWER_PEKKA_COPTER_TEMPLATE, _BB_POWER_PEKKA_TEMPLATE,
+                         _BB_POWER_PEKKA_SURVIVOR_TEMPLATE):
+            path = Path(get_template_path(template))
+            if not path.is_file():
+                missing.append('missing card template %s' % path)
+        manifest_path = Path(get_template_path(bb_power_pekka.MANIFEST_FILENAME))
+        try:
+            self._bb_defense_manifest = bb_power_pekka.load_manifest(manifest_path)
+        except bb_power_pekka.ManifestError as e:
+            self._bb_defense_manifest = None
+            missing.append(str(e))
+        if not missing:
+            logger.info('Power P.E.K.K.A.: preflight passed — card templates and defense pack found (%d defense(s))',
+                        len(self._bb_defense_manifest.defenses))
+            return True
+        msg = ('Power P.E.K.K.A.: not ready — ' + '; '.join(missing)
+               + '. No attack started. See docs/strategies/power-pekka.md.')
+        logger.error(msg)
+        cb = getattr(self, '_status_callback', None)
+        if cb:
+            cb(msg)
+        return False
+
+    
+    def _bb_find_troop_cards(self, frame, template, *, max_matches = _BB_CARD_SLOTS,
+                             threshold = _BB_POWER_PEKKA_CARD_THRESHOLD,
+                             undeployed_only = False):
+        '''Card tap points for ``template``, snapped to the ready troop-bar slots.
+
+        A template hit on the card art can sit a few pixels off the slot centre; snapping to
+        the coloured slot and using the same upper-half tap point as the dragon flow keeps
+        the click off the troop-switch button.  Dead (grey) and empty slots are skipped.
+        ``undeployed_only`` additionally drops cards whose portrait already dimmed (troop
+        on the field), so a later round never taps a deployed card and fires its ability.'''
+        path = Path(get_template_path(template))
+        if not path.is_file():
+            logger.error('Builder Base: card template missing: %s', path)
+            return []
+        (h, w) = frame.shape[:2]
+        roi = VisionService.bottom_half_region(frame)
+        centers = VisionService.find_all_template_centers(
+            frame, template, threshold = threshold, region = roi,
+            max_matches = max_matches, suppress_pad_frac = _BB_TEMPLATE_SUPPRESS_PAD)
+        ready = self._bb_ready_card_slots(frame)
+        half_step = _BB_CARD_SLOT_STEP * w / 2
+        out = []
+        for (x, _y) in centers:
+            candidates = [slot for slot in ready if abs(slot[0] - x) <= half_step]
+            if not candidates:
+                # No coloured header at this slot: the card is spent or its troop died in
+                # stage 1.  A template hit on the dark art is not a deployable card.
+                continue
+            slot = min(candidates, key = lambda s: abs(s[0] - x))
+            if undeployed_only and not self._bb_card_undeployed(frame, slot[0]):
+                continue
+            point = self._bb_card_tap_point(slot, w, h)
+            if all(abs(point[0] - other[0]) > 1 for other in out):
+                out.append(point)
+        return out
+
+    
+    def _bb_power_pekka_cards(self, frame):
+        '''(Copter card tap point or None, Power P.E.K.K.A. card tap points).
+
+        Both the fresh card art and the darkened survivor art are matched, then merged by
+        card slot.  Stage 2 can show six survivors and one fresh card; the fresh crop alone
+        only sees the fresh one, which is why the second village used to get a single Pekka.'''
+        copters = self._bb_find_troop_cards(frame, _BB_POWER_PEKKA_COPTER_TEMPLATE, max_matches = 2)
+        pekkas = self._bb_find_troop_cards(frame, _BB_POWER_PEKKA_TEMPLATE,
+                                           max_matches = _BB_CARD_SLOTS, undeployed_only = True)
+        survivors = self._bb_find_troop_cards(frame, _BB_POWER_PEKKA_SURVIVOR_TEMPLATE,
+                                              max_matches = _BB_CARD_SLOTS, undeployed_only = True)
+        # Two templates on the same card can land a few pixels apart; half a slot merges
+        # them while adjacent cards (one full slot apart) stay separate.
+        half_step = _BB_CARD_SLOT_STEP * frame.shape[1] / 2
+        for card in survivors:
+            if all(abs(card[0] - other[0]) > half_step for other in pekkas):
+                pekkas.append(card)
+        pekkas.sort(key = lambda card: card[0])
+        copter = copters[0] if copters else None
+        if copter is not None and pekkas:
+            pekkas = [card for card in pekkas if abs(card[0] - copter[0]) > half_step]
+        if len(copters) > 1:
+            logger.info('Power P.E.K.K.A.: %d Copter cards on the bar — using one', len(copters))
+        return (copter, pekkas)
+
+    
+    def _bb_wait_for_power_pekka_cards(self, timeout = 30):
+        '''Wait for the battle troop bar to show both the Copter and at least one Pekka.'''
+        start = time.time()
+        while time.time() - start < timeout:
+            self._check_stop()
+            frame = self.window.screenshot()
+            if frame is not None:
+                self._update_config_size(frame)
+                if self._handle_connection_error(frame):
+                    continue
+                (copter, pekkas) = self._bb_power_pekka_cards(frame)
+                if copter is not None and pekkas:
+                    return frame
+            if self.stop_event.wait(0.5):
+                return None
+        return None
+
+    
+    def _bb_scout_power_pekka(self, frame, hull, pekka_count, *, copter = True,
+                              pekkas_only_fallback = False):
+        '''Load the defense pack, match the visible defenses and choose the drop plan.
+
+        ``pekkas_only_fallback`` (stage 2) reuses the same scan when the Copter has no
+        perimeter ground target; scanning the base again would cost another 20-40 s.'''
+        manifest = getattr(self, '_bb_defense_manifest', None)
+        if manifest is None:
+            manifest = bb_power_pekka.load_manifest(Path(get_template_path(bb_power_pekka.MANIFEST_FILENAME)))
+        hits = bb_power_pekka.scout_defenses(frame, manifest, self.vision, hull = hull)
+        if copter and pekkas_only_fallback:
+            try:
+                return bb_power_pekka.plan_deployment(frame, hull, hits, pekka_count, copter = True)
+            except bb_power_pekka.CopterTargetUnavailable as e:
+                # Only the documented "no perimeter ground target" case may drop the
+                # Copter.  Any other failure (no free spot, pad too exposed, too few
+                # Pekka spots) must stay fatal instead of becoming a Pekkas-only attack.
+                logger.warning('Builder Base (Power P.E.K.K.A.): Copter target unavailable (%s) - planning the Pekkas only', e)
+                return bb_power_pekka.plan_deployment(frame, hull, hits, pekka_count, copter = False)
+        return bb_power_pekka.plan_deployment(frame, hull, hits, pekka_count, copter = copter)
+
+    
+    def _bb_power_pekka_abort(self, reason, *, deployed = False):
+        '''Report a scout-gate refusal and leave the battle without dropping a troop.'''
+        self._bb_last_failure_reason = reason
+        msg = 'Builder Base (Power P.E.K.K.A.): scout gate — %s. Not deploying.' % reason
+        logger.warning(msg)
+        cb = getattr(self, '_status_callback', None)
+        if cb:
+            cb(msg)
+        if deployed:
+            self._bb_surrender_and_return_home('surrender.png')
+        else:
+            self._bb_surrender_and_return_home('endbattle.png')
+        return _BB_DEPLOY_SCOUT_FAILED
+
+    
+    def _deploy_bb_power_pekka(self, frame):
+        '''Copter first at the strongest perimeter ground defense, then the Pekkas split over
+        the perimeter defenses.  Returns _BB_DEPLOY_OK, _BB_DEPLOY_NO_CARDS (battle still
+        open), _BB_DEPLOY_SCOUT_FAILED (battle left) or _BB_DEPLOY_BATTLE_OVER (the server
+        dropped the battle while a card was being placed).
+
+        The first village opens with a "Battle starts in" countdown, but the cards are
+        already usable and a drop starts the battle at once — no need to wait it out.'''
+        # Fresh battle: stage 2 starts with an empty "already deployed" set.
+        self._bb_stage2_used_points = set()
+        self._bb_stage2_copter_done = False
+        self._bb_zoom_out(frame)
+        (shot, hull) = self._bb_read_border()
+        if shot is None:
+            return self._bb_power_pekka_abort('no screenshot after zoom-out')
+        (copter, pekkas) = self._bb_power_pekka_cards(shot)
+        if copter is None or not pekkas:
+            logger.warning('Power P.E.K.K.A.: cards not usable (Copter=%s, Pekka=%d)',
+                           'found' if copter is not None else 'missing', len(pekkas))
+            return _BB_DEPLOY_NO_CARDS
+        if hull is None:
+            return self._bb_power_pekka_abort('red deploy border not found — layout unreadable')
+        try:
+            plan = self._bb_scout_power_pekka(shot, hull, len(pekkas), copter = True)
+        except bb_power_pekka.ScoutError as e:
+            return self._bb_power_pekka_abort(str(e))
+        logger.info('Builder Base (Power P.E.K.K.A., stage 1): base scan — %s', plan.summary())
+        deployed = self._bb_deploy_power_pekka_plan(shot, hull, copter, pekkas, plan, 'stage 1')
+        if deployed == _BB_DEPLOY_BATTLE_OVER:
+            return _BB_DEPLOY_BATTLE_OVER
+        return _BB_DEPLOY_OK if deployed else _BB_DEPLOY_NO_CARDS
+
+    
+    def _bb_deploy_power_pekka_plan(self, frame, hull, copter, pekkas, plan, label, preselected = None):
+        '''Drop the Copter first, wait a beat, then place every Pekka on its own planned
+        perimeter drop point.  ``preselected`` is a card already selected to show the deploy
+        border: its point is tapped directly, and a Copter drop clears that state because
+        the Copter card tap moves the selection.  Missed cards are retried; abilities are
+        never fired.  Returns the number of Pekka cards the game actually took (the spent
+        cards grey out), not counting the Copter, ``_BB_DEPLOY_BATTLE_OVER`` when the
+        battle vanished during a drop, or None when the post-drop check was interrupted
+        and the deployment could not be verified.'''
+        started = time.time()
+        deployed = 0
+        self._bb_plan_copter_dropped = False
+        logger.info('Builder Base (Power P.E.K.K.A., %s): Pekka cards at x=%s',
+                    label, [card[0] for card in pekkas])
+        if copter is not None and plan.copter_point is not None:
+            if not self._bb_click_card_and_drop(copter, plan.copter_point):
+                return _BB_DEPLOY_BATTLE_OVER if self._bb_battle_over_now() else 0
+            self._bb_plan_copter_dropped = True
+            deployed += 1
+            preselected = None
+            target = (' -> %s' % plan.copter_target.name) if plan.copter_target is not None else ''
+            logger.info('Builder Base (Power P.E.K.K.A., %s): Battle Copter deployed first%s on side %.0f° (%.1f tiles clear of air-defense range)',
+                        label, target, plan.copter_angle_deg or 0.0, plan.copter_clearance_tiles)
+            if self.stop_event.wait(bb_power_pekka.DEPLOY_GAP_SECONDS):
+                return 0
+        else:
+            logger.info('Builder Base (Power P.E.K.K.A., %s): Copter not deployed — Pekkas only', label)
+        points = list(plan.pekka_points)
+        for (card, point) in zip(pekkas, points):
+            self._check_stop()
+            if not self._bb_click_card_and_drop(card, point, select = card is not preselected,
+                                                guard_undeployed = True):
+                return _BB_DEPLOY_BATTLE_OVER if self._bb_battle_over_now() else 0
+            deployed += 1
+        groups = ', '.join('%s x%d' % (assignment.defense.name, assignment.count)
+                           for assignment in plan.pekka_assignments)
+        # The Copter card stays coloured while the hero is alive, so it cannot confirm its
+        # own drop; only the Pekka cards dim when their troop is on the field.  Retry the
+        # Pekkas, not the Copter.  A dimmed card is never tapped again (that fires the
+        # troop's ability).
+        left = self._bb_redeploy_missed_cards(frame, hull, pekkas, label, points,
+                                              noun = 'Power P.E.K.K.A.',
+                                              guard_undeployed = True)
+        if left == _BB_DEPLOY_BATTLE_OVER:
+            logger.info('Builder Base (Power P.E.K.K.A., %s): battle ended during the retry - not counting the drops', label)
+            return _BB_DEPLOY_BATTLE_OVER
+        if not isinstance(left, list):
+            # None (a transient capture/stop) or any unexpected value means the check did
+            # not confirm the cards.  Returning them as "placed" would mark them used in
+            # stage 2 and skip their deployment next round, so fail the round instead.
+            logger.warning('Builder Base (Power P.E.K.K.A., %s): post-drop check interrupted - deployment unverified', label)
+            return None
+        half_step = _BB_CARD_SLOT_STEP * frame.shape[1] / 2
+        missed_pekkas = [card for card in pekkas
+                         if any(abs(card[0] - point[0]) <= half_step for point in left)]
+        placed = len(pekkas) - len(missed_pekkas)
+        logger.info('Builder Base (Power P.E.K.K.A., %s): %d/%d Power P.E.K.K.A.(s) placed on %d distinct point(s) around %d perimeter defense(s) (%s) in %.1fs',
+                    label, placed, len(pekkas), len(plan.pekka_points), len(plan.pekka_assignments), groups, time.time() - started)
+        return placed
+
+    
+    def _bb_finish_power_pekka_battle(self):
+        '''End rules for method 6: the same prioritise modes as the dragon flow.  There is no
+        strategy-specific early-end setting; Both waits for the natural result.'''
+        if self._loot_prioritise == 'elixir':
+            self._bb_surrender_and_return_home()
+        elif self._loot_prioritise == 'gold':
+            self._bb_gold_prioritise_end_battle_and_return_home()
+        elif self._loot_prioritise == 'trophy':
+            self._bb_trophy_play_both_stages_and_return_home(deploy_stage2 = self._bb_trophy_deploy_stage2_power_pekka)
+        else:
+            self._bb_end_battle_and_return_home()
+
+    
+    def _bb_trophy_deploy_stage2_power_pekka(self, frame):
+        '''Trophy stage 2: re-scan the second village and deploy every surviving/new card.
+
+        Returns ``(used, detected)``: cards placed this round and cards the bar offered.
+        A Builder Base army is fixed for the battle, so one successful round deploys every
+        card; a round that could not deploy (border, air-defense or plan gate) is retried.
+        Slots already placed are skipped.  If the Copter has no perimeter ground target,
+        the Pekkas are still deployed (the Copter is optional in stage 2); the fail-closed
+        border/air-defense gates remain in force.'''
+        (copter, pekkas) = self._bb_power_pekka_cards(frame)
+        if not pekkas:
+            logger.debug('Builder Base (Power P.E.K.K.A., stage 2): no Pekka card ready')
+            return (0, 0)
+        used_points = getattr(self, '_bb_stage2_used_points', None)
+        if used_points is None:
+            used_points = set()
+            self._bb_stage2_used_points = used_points
+        half_step = _BB_CARD_SLOT_STEP * frame.shape[1] / 2
+        new_pekkas = [card for card in pekkas
+                      if all(abs(card[0] - used[0]) > half_step for used in used_points)]
+        if not new_pekkas:
+            logger.debug('Builder Base (Power P.E.K.K.A., stage 2): every Pekka card is already on the field')
+            return (0, 0)
+        self._bb_zoom_out(frame)
+        # The red deploy border only shows while a troop card is selected.  A battle
+        # auto-selects the first card in stage 1, but stage 2 starts with nothing selected,
+        # so tap the first Pekka to show the border and keep it selected for its drop.
+        self.input.click(new_pekkas[0][0], new_pekkas[0][1], pause = _BB_CARD_SELECT_PAUSE, rand = False)
+        (shot, hull) = self._bb_read_border()
+        if shot is None:
+            return (0, len(new_pekkas))
+        if hull is None:
+            logger.warning('Builder Base (Power P.E.K.K.A., stage 2): red border not found — not deploying')
+            return (0, len(new_pekkas))
+        # The camera lands while the bar is still sliding in, so the first scan can miss the
+        # last card (usually the fresh one).  Re-read the bar on the border frame and add any
+        # card that appeared meanwhile, or the second village leaves a Pekka on the bar.
+        (copter_late, pekkas_late) = self._bb_power_pekka_cards(shot)
+        if copter_late is not None:
+            copter = copter_late
+        for card in pekkas_late:
+            if (all(abs(card[0] - used[0]) > half_step for used in used_points)
+                    and all(abs(card[0] - other[0]) > half_step for other in new_pekkas)):
+                new_pekkas.append(card)
+        new_pekkas.sort(key = lambda card: card[0])
+        if not new_pekkas:
+            return (0, 0)
+        copter_card = None if getattr(self, '_bb_stage2_copter_done', False) else copter
+        try:
+            plan = self._bb_scout_power_pekka(
+                shot, hull, len(new_pekkas),
+                copter = copter_card is not None,
+                pekkas_only_fallback = copter_card is not None)
+        except bb_power_pekka.ScoutError as e:
+            logger.warning('Builder Base (Power P.E.K.K.A., stage 2): scout gate — %s. Not deploying.', e)
+            return (0, len(new_pekkas))
+        if plan.copter_point is None:
+            copter_card = None
+        logger.info('Builder Base (Power P.E.K.K.A., stage 2): base scan — %s', plan.summary())
+        deployed = self._bb_deploy_power_pekka_plan(
+            shot, hull, copter_card, new_pekkas, plan, 'stage 2',
+            preselected = new_pekkas[0])
+        if (copter_card is not None and plan.copter_point is not None
+                and getattr(self, '_bb_plan_copter_dropped', False)):
+            # The Copter card stays coloured while the hero is alive.  Confirm the drop
+            # even when no Pekka placement was verified, so a retry round never taps the
+            # Copter card again (a tap on a deployed card fires its ability).
+            self._bb_stage2_copter_done = True
+        if deployed == _BB_DEPLOY_BATTLE_OVER:
+            logger.info('Builder Base (Power P.E.K.K.A., stage 2): battle ended during deployment - not counting the drops')
+            return (0, 0)
+        if not deployed:
+            return (0, len(new_pekkas))
+        # The spent cards dim their portraits; the plan verifies each drop and retries the
+        # rejected ones.  Only cards whose portrait dimmed are marked used, so a card the
+        # game did not take is offered again next round instead of being silently skipped.
+        placed_cards = new_pekkas
+        verified = True
+        if deployed < len(new_pekkas):
+            after = self.window.screenshot()
+            if after is None:
+                # The dropped subset is not known without a frame, so no Pekka can be
+                # marked used: leave all of them eligible for the next round.
+                logger.warning('Builder Base (Power P.E.K.K.A., stage 2): post-deployment screenshot unavailable - cards stay eligible')
+                verified = False
+            else:
+                self._update_config_size(after)
+                live = self._bb_missed_card_points(after, new_pekkas)
+                placed_cards = [card for card in new_pekkas
+                                if not any(abs(card[0] - point[0]) <= half_step
+                                           for point in live)]
+        if verified:
+            used_points.update(placed_cards)
+        return (0 if not verified else len(placed_cards), len(new_pekkas))
+
+    
     def _deploy_bb_battle_or_flying_machine(self, strategy):
         '''One bar lookup: Battle Machine, else Flying Machine; deploy on a random diamond edge.'''
         frame = self.window.screenshot()
         if frame is None:
             return None
         self._update_config_size(frame)
+        if self._handle_connection_error(frame):
+            return None
         roi = VisionService.bottom_half_region(frame)
         (tx, ty) = self.vision.find_template(frame, _BB_BATTLE_MACHINE_TEMPLATE, region = roi)
         if not tx:
@@ -2141,7 +2944,7 @@ Okay button. Returns True when the popup was found and closed.'''
     
     def _bb_end_battle_and_return_home(self):
         '''Wait for natural battle end, dismiss Okay, then tap BB Return Home.'''
-        (ex, ey) = self._wait_for_image('endbattle.png', timeout = 90, error = False)
+        (ex, ey) = self._wait_for_image('endbattle.png', timeout = 90, error = False, fast_forward = True)
         if ex:
             self.input.click(ex, ey, pause = 0.15)
         else:
@@ -2163,6 +2966,9 @@ Okay button. Returns True when the popup was found and closed.'''
                     return None
                 continue
             self._update_config_size(frame)
+            if self._handle_connection_error(frame):
+                continue
+            self._bb_ensure_fast_forward(frame)
             bot_roi = VisionService.bottom_half_region(frame)
             stars = VisionService.find_all_template_centers(frame, _BB_BATTLE_STAR_TEMPLATE, threshold = 0.8, region = bot_roi, max_matches = 3, suppress_pad_frac = 0.35)
             if len(stars) >= _BB_GOLD_PRIORITISE_MIN_STARS:
@@ -2208,15 +3014,93 @@ Okay button. Returns True when the popup was found and closed.'''
         value = int(digits)
         return value if value <= 200 else None
 
+    def _bb_all_forces_deployed(self, frame):
+        '''True when the game shows its red "All forces deployed" banner.
+
+        This is the game's own confirmation that every troop that can be placed is on the
+        field.  The troop cards keep their coloured header while a deployed troop is alive,
+        so the header alone cannot confirm a drop; the banner can.  It is only shown for a
+        few seconds, so callers check it right after a deployment round.'''
+        import cv2
+        import pytesseract
+        (h, w) = frame.shape[:2]
+        crop = frame[int(0.23 * h):int(0.33 * h), int(0.35 * w):int(0.65 * w)]
+        if crop.size == 0:
+            return False
+        (b, g, r) = cv2.split(crop)
+        red = cv2.subtract(r, cv2.max(g, b))
+        (_t, mask) = cv2.threshold(red, 60, 255, cv2.THRESH_BINARY)
+        mask = cv2.resize(mask, None, fx = 2, fy = 2, interpolation = cv2.INTER_CUBIC)
+        try:
+            text = pytesseract.image_to_string(mask, config = '--psm 7').lower()
+        except Exception as e:
+            logger.debug('Builder Base: deployed-banner OCR failed: %s', e)
+            return False
+        return 'all forces' in text and ('deploy' in text or 'deplor' in text or 'deplov' in text)
+
+    def _bb_ensure_fast_forward(self, frame = None):
+        '''Click the Builder Base 1x speed toggle until it reads 4x.
+
+        The button only appears after 120 s of battle time.  The 1x art is the trigger; when
+        it disappears the toggle is on 4x, so a successful click is never repeated (which
+        would switch it back).  Throttled because the battle loops poll every second.'''
+        now = time.time()
+        last = getattr(self, '_bb_fast_forward_checked_at', None)
+        if last is not None and now - last < _BB_FAST_FORWARD_CHECK_INTERVAL:
+            return False
+        self._bb_fast_forward_checked_at = now
+        if not get_template_path(_BB_FAST_FORWARD_TEMPLATE).is_file():
+            # 16:10 has no Builder Base pack; stay quiet instead of logging a missing
+            # template every couple of seconds.
+            return False
+        if frame is None:
+            frame = self.window.screenshot()
+            if frame is None:
+                return False
+            self._update_config_size(frame)
+        if self._handle_connection_error(frame):
+            return False
+        clicked = False
+        for attempt in range(_BB_FAST_FORWARD_MAX_CLICKS):
+            roi = VisionService.bottom_right_quadrant_region(frame)
+            (x, y) = self.vision.find_template(
+                frame, _BB_FAST_FORWARD_TEMPLATE,
+                threshold = _BB_FAST_FORWARD_THRESHOLD, region = roi)
+            if not x:
+                if clicked:
+                    logger.info('Builder Base: Fast Forward is now 4x')
+                return clicked
+            self.input.click(x, y, pause = _BB_FAST_FORWARD_CLICK_WAIT, rand = False)
+            clicked = True
+            logger.info('Builder Base: Fast Forward shows 1x — clicking it (attempt %d/%d)',
+                        attempt + 1, _BB_FAST_FORWARD_MAX_CLICKS)
+            frame = self.window.screenshot()
+            if frame is None:
+                return clicked
+            self._update_config_size(frame)
+            if self._handle_connection_error(frame):
+                return clicked
+        roi = VisionService.bottom_right_quadrant_region(frame)
+        if self.vision.find_template(frame, _BB_FAST_FORWARD_TEMPLATE,
+                                     threshold = _BB_FAST_FORWARD_THRESHOLD, region = roi)[0]:
+            logger.warning('Builder Base: Fast Forward still shows 1x after %d click(s)',
+                           _BB_FAST_FORWARD_MAX_CLICKS)
+        return clicked
+
     @staticmethod
     def _bb_ready_card_slots(frame):
-        '''Centres of the troop-bar cards that can still be deployed: coloured and lit.
-        Dead cards are grey, empty slots dark; both are skipped.'''
+        '''Centres of the troop-bar cards that can still be deployed.
+
+        The coloured header band is what separates a deployable card from a spent or dead
+        one: both show dark art, but a live card keeps its saturated purple/blue header.
+        Empty slots have no bright header either.'''
         import cv2
         (h, w) = frame.shape[:2]
         half = max(6, int(w * 0.0156))
-        y = int(_BB_CARD_SLOT_Y * h)
-        hsv = cv2.cvtColor(frame[max(0, y - half):min(h, y + half)], cv2.COLOR_BGR2HSV)  # the card row only
+        (y0, y1) = _BB_CARD_HEADER_Y
+        hsv = cv2.cvtColor(frame[int(y0 * h):int(y1 * h)], cv2.COLOR_BGR2HSV)  # the header strip only
+        if hsv.size == 0:
+            return []
         ready = []
         for i in range(_BB_CARD_SLOTS):
             x = int((_BB_CARD_SLOT_X0 + i * _BB_CARD_SLOT_STEP) * w)
@@ -2225,7 +3109,7 @@ Okay button. Returns True when the popup was found and closed.'''
                 continue
             (sat, val) = (float(patch[:, :, 1].mean()), float(patch[:, :, 2].mean()))
             if sat >= _BB_CARD_READY_MIN_SAT and val >= _BB_CARD_READY_MIN_VAL:
-                ready.append((x, y))
+                ready.append((x, int(_BB_CARD_SLOT_Y * h)))
         return ready
 
     def _bb_trophy_deploy_stage2(self, frame):
@@ -2253,7 +3137,11 @@ Okay button. Returns True when the popup was found and closed.'''
             (cards, machine) = self._bb_dragon_cards(after)
         if not cards:
             return 1
-        self._bb_drop_troops(border_frame if border_frame is not None else shot, hull, cards, machine, 'trophy stage 2')
+        dropped = self._bb_drop_troops(border_frame if border_frame is not None else shot,
+                                       hull, cards, machine, 'trophy stage 2')
+        if dropped is None:
+            logger.info('Builder Base (trophy): stage-2 deploy aborted - not activating abilities')
+            return 0
         self._bb_activate_abilities(cards, machine)
         return len(cards)
 
@@ -2266,14 +3154,18 @@ Okay button. Returns True when the popup was found and closed.'''
         self.input.click(rx, ry, pause = 0.5)
         return True
 
-    def _bb_trophy_play_both_stages_and_return_home(self):
+    def _bb_trophy_play_both_stages_and_return_home(self, deploy_stage2 = None):
         '''Trophy prioritise: never press End Battle or Surrender. Stage 1 plays out; when
         "Overall Damage" passes 100% the battle moves to the second village — deploy the
         ready cards there, then wait for the result screen and Return Home.'''
+        deploy_stage2 = deploy_stage2 or self._bb_trophy_deploy_stage2
         start = time.time()
         stage2_at = None
         hits = 0
-        deploys = 0
+        rounds = 0
+        failures = 0
+        cards = 0
+        stage2_done = False
         last_deploy = 0.0
         while time.time() - start < _BB_TROPHY_BATTLE_TIMEOUT:
             self._check_stop()
@@ -2283,13 +3175,23 @@ Okay button. Returns True when the popup was found and closed.'''
                     return None
                 continue
             self._update_config_size(frame)
+            if self._handle_connection_error(frame):
+                continue
             if self._bb_trophy_return_home(frame):
-                logger.info('Builder Base (trophy): battle over after %ds (%d stage-2 deploy(s)) — Return Home', int(time.time() - start), deploys)
+                logger.info('Builder Base (trophy): battle over after %ds (%d stage-2 card(s), %d round(s)) — Return Home',
+                            int(time.time() - start), cards, rounds)
                 return None
             if self.vision.find_template(frame, 'okay.png')[0]:
-                logger.info('Builder Base (trophy): battle over after %ds — Okay', int(time.time() - start))
+                logger.info('Builder Base (trophy): battle over after %ds - Okay', int(time.time() - start))
                 self._bb_dismiss_okay_and_return_home(retry_battle_template = 'okay.png')
                 return None
+            if self.vision.find_template(frame, 'attack.png', region = VisionService.bottom_half_region(frame))[0]:
+                # A dropped battle (server disconnect) can put the village back on screen
+                # without a result screen; waiting the full battle timeout then stalls the
+                # run for minutes.  The Battle button means the battle is already over.
+                logger.info('Builder Base (trophy): battle dropped - already back home after %ds', int(time.time() - start))
+                return None
+            self._bb_ensure_fast_forward(frame)
             now = time.time()
             if stage2_at is None:
                 percent = self._bb_overall_damage_percent(frame)
@@ -2297,11 +3199,39 @@ Okay button. Returns True when the popup was found and closed.'''
                 if hits >= 2:
                     stage2_at = now
                     logger.info('Builder Base (trophy): stage 1 done (%s%%) after %ds — moving to the second village', percent, int(now - start))
-            elif (deploys < _BB_TROPHY_MAX_STAGE2_DEPLOYS and now - stage2_at >= _BB_TROPHY_STAGE2_SETTLE
+            elif (not stage2_done and rounds < _BB_TROPHY_MAX_STAGE2_ROUNDS
+                  and now - stage2_at >= _BB_TROPHY_STAGE2_SETTLE
                   and now - last_deploy >= _BB_TROPHY_REDEPLOY_WAIT):
-                if self._bb_trophy_deploy_stage2(frame):
-                    deploys += 1
-                    last_deploy = time.time()
+                result = deploy_stage2(frame)
+                if isinstance(result, tuple):
+                    (used, detected) = result
+                else:
+                    (used, detected) = (result, result)
+                last_deploy = time.time()
+                if detected:
+                    rounds += 1
+                    if used:
+                        failures = 0
+                        cards += used
+                        logger.info('Builder Base (trophy): stage 2 — %d/%d card(s) deployed (round %d/%d)',
+                                    used, detected, rounds, _BB_TROPHY_MAX_STAGE2_ROUNDS)
+                    else:
+                        failures += 1
+                        logger.info('Builder Base (trophy): stage 2 — no card deployed yet (%d/%d failed round(s))',
+                                    failures, _BB_TROPHY_MAX_STAGE2_FAILURES)
+                if detected and used >= detected:
+                    # The army is fixed for the battle: one full round deploys every card.
+                    stage2_done = True
+                elif detected and not used and failures >= _BB_TROPHY_MAX_STAGE2_FAILURES:
+                    stage2_done = True
+                    logger.warning('Builder Base (trophy): stage 2 — %d card(s) still not deployed after %d failed round(s)',
+                                   detected, failures)
+                elif rounds >= _BB_TROPHY_MAX_STAGE2_ROUNDS:
+                    stage2_done = True
+                    if detected and used < detected:
+                        logger.warning('Builder Base (trophy): stage 2 — %d card(s) still not deployed after %d round(s)',
+                                       detected - used, rounds)
+                if used:
                     continue
             if self.stop_event.wait(1.0):
                 return None
@@ -2335,6 +3265,8 @@ Okay button. Returns True when the popup was found and closed.'''
                     return (None, None, template_name)
                 continue
             self._update_config_size(frame)
+            if self._handle_connection_error(frame):
+                continue
             (h, w) = frame.shape[:2]
             (template_name, scale_template) = self._bb_return_home_template_for_screen(w, h)
             search_region = self._search_region_for_template(frame, template_name, None, None, 200)
@@ -2380,6 +3312,8 @@ Okay button. Returns True when the popup was found and closed.'''
         if frame is None:
             return False
         self._update_config_size(frame)
+        if self._handle_connection_error(frame):
+            return False
         (rx, ry) = self.vision.find_template(frame, _BB_RETURN_HOME_TEMPLATE)
         if rx:
             logger.info('Builder Base: battle already over — clicking Return Home')
@@ -2410,6 +3344,19 @@ Okay button. Returns True when the popup was found and closed.'''
             (sx, sy) = self._wait_for_image(template, timeout = timeout, error = False)
             if sx:
                 break
+        if not sx:
+            # The one-minute Builder Base scouting phase has no Surrender button yet.
+            # A scout-gate refusal during that minute must still leave the battle, or the
+            # loop would keep clicking Attack while a battle is already open. Wait for the
+            # battle to begin, then surrender it (a 0% loss; no troop was dropped).
+            deadline = time.time() + _BB_SCOUT_PHASE_WAIT
+            while time.time() < deadline and not sx:
+                if self.stop_event.wait(1.0):
+                    return None
+                for template in (button, other):
+                    (sx, sy) = self._wait_for_image(template, timeout = 0.1, error = False)
+                    if sx:
+                        break
         if not sx:
             logger.warning('Builder Base: surrender.png / endbattle.png not found')
             return None
@@ -2572,6 +3519,8 @@ Returns (``"return"`` | ``"chest"``, x, y) or (None, None, None) on timeout.
                     return (None, None, None)
                 continue
             self._update_config_size(frame)
+            if self._handle_connection_error(frame):
+                continue
             if self._battle_rewards.handle(frame):
                 continue
             (rx, ry) = (None, None)
@@ -2661,6 +3610,8 @@ Returns (``"return"`` | ``"chest"``, x, y) or (None, None, None) on timeout.
                     return False
                 continue
             self._update_config_size(frame)
+            if self._handle_connection_error(frame):
+                continue
             (name, x, y) = self._find_first_template(frame, _CHEST_CONTINUE_TEMPLATES)
             if name:
                 logger.info('Chest reward: %s after %d tap(s) - clicking Continue', name, taps)
@@ -2688,6 +3639,8 @@ Returns (``"return"`` | ``"chest"``, x, y) or (None, None, None) on timeout.
             if frame is None:
                 continue
             self._update_config_size(frame)
+            if self._handle_connection_error(frame):
+                continue
             (name, x, y) = self._find_first_template(frame, _CHEST_CONTINUE_TEMPLATES)
             if name:
                 logger.info('Chest reward: another %s - clicking Continue', name)
@@ -2734,6 +3687,8 @@ Returns (``"return"`` | ``"chest"``, x, y) or (None, None, None) on timeout.
                     return None
                 continue
             self._update_config_size(frame)
+            if self._handle_connection_error(frame):
+                continue
             if self._battle_rewards.handle(frame):
                 continue
             if self._handle_chest_screens(frame):
@@ -3051,6 +4006,8 @@ OCR is limited to the right half of the window unless ``region`` is passed expli
                     return (None, None)
                 continue
             self._update_config_size(frame)
+            if self._handle_connection_error(frame):
+                continue
             roi = region if not region is None else VisionService.right_half_region(frame)
             (x, y) = self.vision.find_word_on_screen(frame, text, region = roi, **ocr_kwargs)
             if x:
@@ -3081,6 +4038,8 @@ OCR is limited to the right half of the window unless ``region`` is passed expli
                     return (None, None)
                 continue
             self._update_config_size(frame)
+            if self._handle_connection_error(frame):
+                continue
             (x, y) = self.vision.find_word_on_screen(frame, text, region = region, **ocr_kwargs)
             if x:
                 return (x, y)
@@ -3153,6 +4112,8 @@ OCR is limited to the right half of the window unless ``region`` is passed expli
         if frame is None:
             return (None, None)
         self._update_config_size(frame)
+        if self._handle_connection_error(frame):
+            return (None, None)
         search_region = self._search_region_for_template(frame, template, region, y_anchor, y_slop)
         return self.vision.find_template(frame, template, threshold = threshold, region = search_region)
 
@@ -3169,6 +4130,8 @@ OCR is limited to the right half of the window unless ``region`` is passed expli
                     return (None, None)
                 continue
             self._update_config_size(frame)
+            if self._handle_connection_error(frame):
+                continue
             if self._battle_rewards.handle(frame):
                 continue
             search_region = region
@@ -3190,7 +4153,7 @@ OCR is limited to the right half of the window unless ``region`` is passed expli
         return (None, None)
 
     
-    def _wait_for_image(self, template, timeout = 10, error = True, region = None, y_anchor = None, y_slop = 200, threshold = 0.8):
+    def _wait_for_image(self, template, timeout = 10, error = True, region = None, y_anchor = None, y_slop = 200, threshold = 0.8, fast_forward = False):
         start = time.time()
         while time.time() - start < timeout:
             self._check_stop()
@@ -3201,6 +4164,10 @@ OCR is limited to the right half of the window unless ``region`` is passed expli
                     return (None, None)
                 continue
             self._update_config_size(frame)
+            if self._handle_connection_error(frame):
+                continue
+            if fast_forward:
+                self._bb_ensure_fast_forward(frame)
             if self._battle_rewards.handle(frame):
                 continue
             search_region = self._search_region_for_template(frame, template, region, y_anchor, y_slop)

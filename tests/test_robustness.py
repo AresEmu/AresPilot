@@ -1,6 +1,7 @@
 '''Run-time robustness: one shared log file handler, a lost game window searched again,
 and a Builder Base battle without Baby Dragons left at once instead of blocking the loop.'''
 import _testenv  # noqa: F401 — must precede the app imports (test log folder)
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -103,6 +104,55 @@ class BuilderBaseNoDragonTests(unittest.TestCase):
         bot._bb_surrender_and_return_home()
         bot.input.click.assert_called_once_with(5, 6, pause = 0.15)
         bot._bb_dismiss_okay_and_return_home.assert_called_once_with(retry_battle_template = 'endbattle.png')
+
+
+class ConnectionRetryTests(unittest.TestCase):
+
+    def bot(self):
+        from app.core.bot import Bot
+        bot = Bot.__new__(Bot)
+        bot.stop_event = Mock()
+        bot.stop_event.is_set.return_value = False
+        bot.stop_event.wait.return_value = False
+        bot.vision = Mock()
+        bot.input = Mock()
+        bot._connection_retry_count = 0
+        bot._connection_retry_resume_at = 0.0
+        return bot
+
+    def test_try_again_is_clicked_and_counted(self):
+        from app.core.bot import _CONNECTION_RETRY_WAIT_SECONDS
+        bot = self.bot()
+        bot.vision.find_template.return_value = (11, 22)
+        self.assertTrue(bot._handle_connection_error(Mock()))
+        bot.input.click.assert_called_once_with(11, 22, pause = 0.2)
+        self.assertEqual(bot._connection_retry_count, 1)
+        bot.stop_event.wait.assert_called_with(_CONNECTION_RETRY_WAIT_SECONDS)
+
+    def test_absent_dialog_resets_the_counter(self):
+        bot = self.bot()
+        bot.vision.find_template.return_value = (None, None)
+        bot._connection_retry_count = 3
+        self.assertFalse(bot._handle_connection_error(Mock()))
+        self.assertEqual(bot._connection_retry_count, 0)
+        bot.input.click.assert_not_called()
+
+    def test_long_outage_gets_a_cooldown(self):
+        from app.core.bot import _CONNECTION_RETRY_ATTEMPTS
+        bot = self.bot()
+        bot.vision.find_template.return_value = (11, 22)
+        bot._connection_retry_count = _CONNECTION_RETRY_ATTEMPTS - 1
+        self.assertTrue(bot._handle_connection_error(Mock()))
+        self.assertEqual(bot._connection_retry_count, 0)
+        self.assertGreater(bot._connection_retry_resume_at, time.monotonic() - 1)
+
+    def test_cooldown_does_not_click_again(self):
+        bot = self.bot()
+        bot.vision.find_template.return_value = (11, 22)
+        bot._connection_retry_resume_at = time.monotonic() + 30
+        self.assertTrue(bot._handle_connection_error(Mock()))
+        bot.input.click.assert_not_called()
+        bot.stop_event.wait.assert_called_once()
 
 
 class WaitLoopTests(unittest.TestCase):
