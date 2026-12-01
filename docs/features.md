@@ -21,7 +21,7 @@ Everything AresPilot does, and how far each part is. The short version is in the
   the page header, iOS-style switches, centred number fields.
 - **Builder Base on the new UI.** Village detection, boat, Find Now, attack, battle end,
   Return Home and the Star Bonus popup use templates re-cropped for the
-  new UI. Baby Dragon army with the Battle Machine / Flying Machine.
+  new UI. Baby Dragon and Power P.E.K.K.A. armies (see the strategy notes below).
 - **Builder Base wall upgrades.** Same flow as the Home Village (Build panel + Upgrade
   More), with its own threshold in millions (one decimal, e.g. 1.3M). The first look reads
   the wall prices; if it cannot finish (panel not opened, list not read to the end) it is
@@ -96,6 +96,23 @@ Everything AresPilot does, and how far each part is. The short version is in the
   bot first taps a building with a dragon selected to make the game show the border.
 - **Missed-drop retries.** Dragons the game did not take (their card still shows the troop
   switch button) are dropped again closer to the border, up to 5 rounds.
+- **Automatic connection recovery.** When Clash of Clans shows its "Connection lost …
+  TRY AGAIN" dialog, the bot clicks **TRY AGAIN**, waits 4 s and resumes whatever it was
+  doing — attack, result screen, chest, navigation or idle wake. After 12 failed clicks it
+  pauses 60 s before trying again, so a long outage does not become a click storm. The
+  dialog is recognized from a live crop (`tryagain.png`, 16:9; a derived 16:10 crop is
+  included but not yet verified on a real 16:10 capture). The separate "another device /
+  RELOAD" dialog keeps its 3-minute grace period.
+- **Power P.E.K.K.A. (Builder Base, template-gated).** A second selectable Builder Base
+  strategy: scan the visible defenses, drop the Battle Copter first where the strongest
+  ground-only defense on the outer ring is its nearest target, then split the Power
+  P.E.K.K.A.s over every perimeter defense with a distinct drop point per Pekka (middle
+  defenses are ignored; extras are never stacked). Abilities are never fired. It needs card
+  and defense crops plus `templates/<aspect>/bb_defenses.json` (the 16:9 pack ships with the
+  repo); missing assets, an unreadable border, no visible air defense, no ground-only
+  perimeter defense for the Copter or no perimeter defense for the Pekkas stop the attack
+  before a troop is dropped. Seeking Air Mines (and a still-buried Hidden Tesla) cannot be
+  scouted; Air Bombs is visible and covered. See `docs/strategies/power-pekka.md`.
 - **Last run remembered.** Village, army, Builder Base mode, duration and all switches of
   the Run page come back as they were at the last Start.
 - **Rusher mode** on the new Build panel.

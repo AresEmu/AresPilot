@@ -1,0 +1,277 @@
+{
+  "version": 1,
+  "min_air_defenses": 1,
+  "defenses": [
+    {
+      "name": "Archer Tower",
+      "air_targeting": true,
+      "range_tiles": 10.0,
+      "templates": [
+        "bb_air_archer_tower_1.png",
+        "bb_air_archer_tower_2.png",
+        "bb_air_archer_tower_3.png",
+        "bb_air_archer_tower_4.png",
+        "bb_air_archer_tower_5.png"
+      ],
+      "family_templates": [
+        "bb_family_archer_tower_1.png",
+        "bb_family_archer_tower_2.png",
+        "bb_family_archer_tower_3.png",
+        "bb_family_archer_tower_4.png",
+        "bb_family_archer_tower_5.png",
+        "bb_family_archer_tower_6.png",
+        "bb_family_archer_tower_7.png",
+        "bb_family_archer_tower_8.png",
+        "bb_family_archer_tower_9.png",
+        "bb_family_archer_tower_10.png"
+      ]
+    },
+    {
+      "name": "Firecrackers",
+      "air_targeting": true,
+      "range_tiles": 9.0,
+      "templates": [
+        "bb_air_firecrackers_1.png",
+        "bb_air_firecrackers_2.png"
+      ],
+      "family_templates": [
+        "bb_family_firecrackers_1.png",
+        "bb_family_firecrackers_2.png",
+        "bb_family_firecrackers_3.png",
+        "bb_family_firecrackers_4.png",
+        "bb_family_firecrackers_5.png",
+        "bb_family_firecrackers_6.png",
+        "bb_family_firecrackers_7.png",
+        "bb_family_firecrackers_8.png",
+        "bb_family_firecrackers_9.png",
+        "bb_family_firecrackers_10.png"
+      ]
+    },
+    {
+      "name": "Air Bombs",
+      "air_targeting": true,
+      "range_tiles": 7.0,
+      "templates": [
+        "bb_air_air_bombs_1.png",
+        "bb_air_air_bombs_2.png"
+      ],
+      "family_templates": [
+        "bb_family_air_bombs_1.png",
+        "bb_family_air_bombs_2.png",
+        "bb_family_air_bombs_3.png",
+        "bb_family_air_bombs_4.png",
+        "bb_family_air_bombs_5.png",
+        "bb_family_air_bombs_6.png",
+        "bb_family_air_bombs_7.png",
+        "bb_family_air_bombs_8.png",
+        "bb_family_air_bombs_9.png",
+        "bb_family_air_bombs_10.png"
+      ]
+    },
+    {
+      "name": "Mega Tesla",
+      "air_targeting": true,
+      "range_tiles": 7.0,
+      "templates": [
+        "bb_air_mega_tesla_1.png"
+      ],
+      "family_templates": [
+        "bb_family_mega_tesla_1.png",
+        "bb_family_mega_tesla_2.png",
+        "bb_family_mega_tesla_3.png",
+        "bb_family_mega_tesla_4.png",
+        "bb_family_mega_tesla_5.png",
+        "bb_family_mega_tesla_6.png",
+        "bb_family_mega_tesla_7.png",
+        "bb_family_mega_tesla_8.png",
+        "bb_family_mega_tesla_9.png",
+        "bb_family_mega_tesla_10.png"
+      ]
+    },
+    {
+      "name": "Roaster",
+      "air_targeting": true,
+      "range_tiles": 7.0,
+      "templates": [
+        "bb_air_roaster_1.png",
+        "bb_air_roaster_2.png"
+      ],
+      "family_templates": [
+        "bb_family_roaster_1.png",
+        "bb_family_roaster_2.png",
+        "bb_family_roaster_3.png",
+        "bb_family_roaster_4.png",
+        "bb_family_roaster_5.png",
+        "bb_family_roaster_6.png",
+        "bb_family_roaster_7.png",
+        "bb_family_roaster_8.png",
+        "bb_family_roaster_9.png",
+        "bb_family_roaster_10.png"
+      ]
+    },
+    {
+      "name": "Hidden Tesla",
+      "air_targeting": true,
+      "range_tiles": 7.0,
+      "templates": [
+        "bb_air_hidden_tesla_1.png",
+        "bb_air_hidden_tesla_2.png",
+        "bb_air_hidden_tesla_3.png",
+        "bb_air_hidden_tesla_4.png"
+      ],
+      "family_templates": [
+        "bb_family_hidden_tesla_1.png",
+        "bb_family_hidden_tesla_2.png",
+        "bb_family_hidden_tesla_3.png",
+        "bb_family_hidden_tesla_4.png",
+        "bb_family_hidden_tesla_5.png",
+        "bb_family_hidden_tesla_6.png",
+        "bb_family_hidden_tesla_7.png",
+        "bb_family_hidden_tesla_8.png",
+        "bb_family_hidden_tesla_9.png",
+        "bb_family_hidden_tesla_10.png"
+      ],
+      "family_threshold": 0.8
+    },
+    {
+      "name": "X-Bow",
+      "air_targeting": true,
+      "range_tiles": 12.0,
+      "templates": [],
+      "family_templates": [
+        "bb_family_x_bow_1.png",
+        "bb_family_x_bow_2.png",
+        "bb_family_x_bow_3.png",
+        "bb_family_x_bow_4.png",
+        "bb_family_x_bow_5.png"
+      ],
+      "family_threshold": 0.72
+    },
+    {
+      "name": "Cannon",
+      "air_targeting": false,
+      "range_tiles": 8.0,
+      "strength": 5.0,
+      "templates": [
+        "bb_ground_cannon_1.png",
+        "bb_ground_cannon_2.png"
+      ],
+      "family_templates": [
+        "bb_family_cannon_1.png",
+        "bb_family_cannon_2.png",
+        "bb_family_cannon_3.png",
+        "bb_family_cannon_4.png",
+        "bb_family_cannon_5.png",
+        "bb_family_cannon_6.png",
+        "bb_family_cannon_7.png",
+        "bb_family_cannon_8.png",
+        "bb_family_cannon_9.png",
+        "bb_family_cannon_10.png"
+      ]
+    },
+    {
+      "name": "Double Cannon",
+      "air_targeting": false,
+      "range_tiles": 7.0,
+      "strength": 6.0,
+      "templates": [
+        "bb_ground_double_cannon_1.png",
+        "bb_ground_double_cannon_2.png"
+      ],
+      "family_templates": [
+        "bb_family_double_cannon_1.png",
+        "bb_family_double_cannon_2.png",
+        "bb_family_double_cannon_3.png",
+        "bb_family_double_cannon_4.png",
+        "bb_family_double_cannon_5.png",
+        "bb_family_double_cannon_6.png",
+        "bb_family_double_cannon_7.png",
+        "bb_family_double_cannon_8.png",
+        "bb_family_double_cannon_9.png",
+        "bb_family_double_cannon_10.png"
+      ]
+    },
+    {
+      "name": "Multi Mortar",
+      "air_targeting": false,
+      "range_tiles": 11.0,
+      "strength": 8.0,
+      "templates": [
+        "bb_ground_multi_mortar_1.png"
+      ],
+      "family_templates": [
+        "bb_family_multi_mortar_1.png",
+        "bb_family_multi_mortar_2.png",
+        "bb_family_multi_mortar_3.png",
+        "bb_family_multi_mortar_4.png",
+        "bb_family_multi_mortar_5.png",
+        "bb_family_multi_mortar_6.png",
+        "bb_family_multi_mortar_7.png",
+        "bb_family_multi_mortar_8.png",
+        "bb_family_multi_mortar_9.png",
+        "bb_family_multi_mortar_10.png"
+      ]
+    },
+    {
+      "name": "Giant Cannon",
+      "air_targeting": false,
+      "range_tiles": 9.0,
+      "strength": 10.0,
+      "templates": [
+        "bb_ground_giant_cannon_1.png"
+      ],
+      "family_templates": [
+        "bb_family_giant_cannon_1.png",
+        "bb_family_giant_cannon_2.png",
+        "bb_family_giant_cannon_3.png",
+        "bb_family_giant_cannon_4.png",
+        "bb_family_giant_cannon_5.png",
+        "bb_family_giant_cannon_6.png",
+        "bb_family_giant_cannon_7.png",
+        "bb_family_giant_cannon_8.png",
+        "bb_family_giant_cannon_9.png",
+        "bb_family_giant_cannon_10.png"
+      ]
+    },
+    {
+      "name": "Lava Launcher",
+      "air_targeting": false,
+      "range_tiles": 13.0,
+      "strength": 9.0,
+      "templates": [
+        "bb_ground_lava_launcher_1.png"
+      ],
+      "family_templates": [
+        "bb_family_lava_launcher_1.png",
+        "bb_family_lava_launcher_3.png",
+        "bb_family_lava_launcher_5.png",
+        "bb_family_lava_launcher_6.png",
+        "bb_family_lava_launcher_7.png",
+        "bb_family_lava_launcher_9.png",
+        "bb_family_lava_launcher_10.png"
+      ]
+    },
+    {
+      "name": "Guard Post",
+      "air_targeting": false,
+      "range_tiles": 1.0,
+      "strength": 2.0,
+      "templates": [
+        "bb_ground_guard_post_1.png",
+        "bb_ground_guard_post_2.png"
+      ],
+      "family_templates": [
+        "bb_family_guard_post_1.png",
+        "bb_family_guard_post_2.png",
+        "bb_family_guard_post_3.png",
+        "bb_family_guard_post_4.png",
+        "bb_family_guard_post_5.png",
+        "bb_family_guard_post_6.png",
+        "bb_family_guard_post_7.png",
+        "bb_family_guard_post_8.png",
+        "bb_family_guard_post_9.png",
+        "bb_family_guard_post_10.png"
+      ]
+    }
+  ]
+}

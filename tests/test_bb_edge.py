@@ -5,7 +5,7 @@ import _testenv  # noqa: F401 — must precede the app imports (test log folder)
 import random
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import cv2
 import numpy as np
@@ -145,7 +145,6 @@ class DeployTests(unittest.TestCase):
         bot.vision.find_template.return_value = (None, None)  # no machine on these bars
         bot.input = Mock()
         bot._loot_prioritise = 'both'
-        bot._bb_activate_abilities = Mock()
         bot._bb_undeployed_slots = Mock(return_value = [])  # every drop taken by the game
         return bot
 
@@ -160,7 +159,8 @@ class DeployTests(unittest.TestCase):
         for (x, y) in clicks[1::2]:
             self.assertGreater(bb_edge.outside_distance_tiles(hull, (x, y), frame.shape[1]), 0.5)
         self.assertGreaterEqual(bb_edge.min_separation_tiles(clicks[1::2], frame.shape[1]), 4.0)
-        bot._bb_activate_abilities.assert_called_once()
+        # Every click is a card or a drop: no card is tapped a second time (abilities stay unused).
+        self.assertEqual(len(clicks[::2]), 6)
 
     def test_stage_two_uses_survivors_and_fresh_cards_only(self):
         frame = shot('2ndvillage')
@@ -216,24 +216,24 @@ class DeployTests(unittest.TestCase):
             for (_x, y) in cards:
                 self.assertTrue(0.88 * h <= y <= 0.92 * h, f'{name}: card tapped at y {y / h:.3f}')
 
-    def test_abilities_fire_between_10_and_20_seconds(self):
+    def test_abilities_are_never_activated(self):
         from app.core import bot as botmod
-        self.assertEqual(botmod._BB_ABILITY_DELAY, (10.0, 20.0))
+        from app.core.bot import Bot
+        self.assertFalse(hasattr(botmod, '_BB_ABILITY_DELAY'))
+        self.assertFalse(hasattr(Bot, '_bb_activate_abilities'))
+        self.assertFalse(hasattr(Bot, '_bb_activate_ability_targets'))
         frame = shot('firstattackzoomout')
         bot = self.bot(frame)
-        del bot._bb_activate_abilities
-        with patch('app.core.bot.random.uniform', return_value = 13.0) as uniform:
-            bot._bb_activate_abilities([(10, 10), (20, 10)], (30, 10))
-        uniform.assert_called_once_with(10.0, 20.0)
-        bot.stop_event.wait.assert_called_once_with(13.0)
-        self.assertEqual(bot.input.click.call_count, 3)
+        bot._deploy_bb_baby_dragons(frame)
+        # Card + drop for each of the six dragons; a seventh card click would fire an ability.
+        self.assertEqual(bot.input.click.call_count, 12)
 
-    def test_elixir_mode_skips_abilities(self):
+    def test_elixir_mode_does_not_change_the_deploy(self):
         frame = shot('firstattackzoomout')
         bot = self.bot(frame)
         bot._loot_prioritise = 'elixir'
         bot._deploy_bb_baby_dragons(frame)
-        bot._bb_activate_abilities.assert_not_called()
+        self.assertEqual(bot.input.click.call_count, 12)
 
 
 if __name__ == '__main__':

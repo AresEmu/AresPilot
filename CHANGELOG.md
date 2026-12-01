@@ -1,5 +1,98 @@
 # Changelog
 
+## Unreleased
+
+### New
+- **Connection lost recovery.** Clash of Clans' "Connection lost … TRY AGAIN" dialog is
+  clicked automatically; the bot waits 4 s and resumes the interrupted action. After 12
+  failed clicks it pauses 60 s before retrying, so a long outage does not become a click
+  storm. It works during attacks, result screens, chests, navigation and idle wakes.
+- **Power P.E.K.K.A. targeting.** The Battle Copter now goes for the strongest ground-only
+  defense on the outer ring first; the Power P.E.K.K.A.s split over every perimeter
+  defense, each on its own drop point, and abilities are never fired. Drop points aim for
+  5 tiles of separation, stepping down only on a crowded floor.
+- **Power P.E.K.K.A. stage 2.** The darkened survivor cards are matched with their own
+  template and merged with the fresh card by slot, so the second village deploys all 6-7
+  surviving Pekkas instead of one. Only cards with a coloured header are deployable, so a
+  card that died in stage 1 is never selected. Stage 2 starts with no card selected, so the
+  first undeployed Pekka is tapped to show the red deploy border and stays selected for its
+  own drop. A Builder Base army is fixed for the battle, so one round places every ready
+  card; a card whose portrait already dimmed is never tapped again, and a round that could
+  not deploy is retried (8 failures, the same as the round cap). If the Copter has no
+  perimeter ground target in stage 2, the Pekkas deploy without it.
+- **Builder Base Fast Forward.** When the green 1x/4x toggle appears after 120 s, the bot
+  clicks it to 4×. It clicks only while the 1x art is visible, so it never toggles back.
+
+### Changed
+- **Guard Post defense pack.** A second in-game Guard Post crop (lower-level view) is
+  matched alongside the max-level crop, so either view counts.
+
+### Fixed
+- **Power P.E.K.K.A. retried deployed cards on night maps.** The portrait check required
+  saturation ≥158 and brightness ≥160. A dimmed night-map portrait keeps sat ~158-162 while
+  its brightness falls to ~160-181, so the saturation test passed and the retry tapped
+  deployed cards (firing their abilities). Live 30 Nov 00:41: all six Pekkas were on the
+  field by 00:41:52 but the bar was still fully bright at 00:41:47–48, so the retry
+  re-tapped five. Live 01:04, 01:10 and 01:30 repeated it, and stage 2's last card read
+  sat 159 / val 161. The check now uses brightness (val ≥186) as the separator, with a low
+  saturation floor (≥100) to reject grey/dead patches: undeployed val 190-214, deployed
+  val 160-181, dead 113-132. A 3 s settle grace (`_BB_DEPLOY_SETTLE_MIN`) still lets the
+  fade start before the retry decides. Live 01:36: stage 1 **6/6 in 14.1 s** and stage 2
+  **3/3 in 9.4 s**, both with zero retry rounds and no ability taps.
+- **Power P.E.K.K.A. retries tapped cards that were already deployed.** The header band
+  stays coloured while a deployed troop is alive, so the missed-drop check re-tapped every
+  card after a successful drop. Live 19:40: stage 1 placed all 6 by 19:40:33, then retries
+  1-2 logged "6 still on the bar" and re-tapped all 6; the final log still said 6/6 while
+  retry 3 saw 5 after one died. The portrait background is now the state signal: bright
+  while undeployed, dimmed one second after the drop even though the saturation can stay
+  high, and grey when dead. Retries drop only bright cards and a dimmed card is never
+  tapped, so a tap cannot fire its ability.
+- **Power P.E.K.K.A. stage 2 skipped ready cards and counted them as placed.** The old
+  portrait sample was a lower strip that mixed in troop art, so a ready card read val ~146
+  against a 147 threshold; the scan also sampled the exact slot centre while the deploy
+  guard derived the slot from the tap point and landed one pixel off. Live 21:59: three
+  Pekkas were ready, one was dropped, two were skipped, and the battle still logged 3/3.
+  The check now reads the top-left portrait background (ready val ~190-214, spent ~160-181,
+  dead ~113-132), uses the brightness test, and snaps the guard to the scan's slot grid.
+- **Power P.E.K.K.A. stage 2 left a card on the bar.** The camera lands while the troop bar
+  is still sliding in, so the first scan can miss the last card (live 21:04: 4/4 deployed,
+  the fresh seventh card stayed undeployed). The bar is re-read on the border frame and any
+  card that appeared meanwhile is added before the plan is made; live 21:29 then placed
+  **7/7** in one round.
+- **Power P.E.K.K.A. refused a compact stage-2 base.** The perimeter was defined only as
+  "within 5 tiles of the red border". Live 21:39: the stage-2 arena was much wider than the
+  base, every defense was >10 tiles inside the border, and four scout rounds refused, so six
+  Pekkas never left the bar. The border band is still tried first; when it is empty and at
+  least three defenses are visible, the base's own outer shell (outer half of the defense
+  cluster radius) becomes the perimeter. Fewer hits still fail closed.
+- **Power P.E.K.K.A. waited out a countdown it did not need.** Both villages show
+  `Battle starts in: Ns` while the cards are already usable, and a drop during the countdown
+  starts the battle at once. The deploy now zooms out and scans immediately instead of
+  waiting up to 75 s (live 19:39:35: cards and the red border were visible at
+  `Battle starts in: 28s`).
+- **Retry drops all landed on one pixel.** On a crowded floor the separation steps shrink to
+  0.0, where the "far enough away" test accepted a point already used, so four retries in a
+  row tapped `(2009, 717)`. A used point is now rejected at every step, and `drop_points`
+  returns fewer points instead of duplicates when the floor is full.
+- **A dropped battle stalled the run for seven minutes.** When the server closed a battle
+  during a connection outage, the game came back to the village with no result screen; the
+  trophy loop waited the full 330 s battle timeout, then another 87 s for a Surrender button
+  that is not on the home screen. The Battle button is now checked each pass, so a battle
+  that vanished ends the wait at once and the next attack starts normally.
+- **A connection blip no longer swallows a troop drop.** The card tap and the field tap are
+  now separated by a screenshot. If the "Connection lost" dialog opened between them, the
+  bot clicks TRY AGAIN, selects the card again and drops it instead of tapping the modal.
+  A blip also no longer consumes one of the five retry rounds (live 19:18: two retries were
+  spent on the dialog and one Pekka stayed on the bar).
+- **Power P.E.K.K.A. stage 2 left its troops on the bar.** The survivor card template also
+  matches the cards that died in stage 1 (both show dark art), so the helper selected a
+  dead first card; no troop was selected and the red border never appeared — a live 17:05
+  run burned eight rounds on `red border not found`. Cards are now classified by their
+  header band: a deployable card keeps a saturated purple/blue header, a spent or dead card
+  is grey. Stage 2 taps the first undeployed Pekka, the missed-drop retry re-drops only
+  cards whose portrait background is still bright, and the `N/M placed` log counts the
+  bar's spent cards instead of the clicks.
+
 ## 1.2.2
 
 ### Fixed

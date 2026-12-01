@@ -370,6 +370,193 @@ Returns (None, None, confidence) if not found above threshold.
 
         
         @staticmethod
+        def find_all_template_centers_scaled(screen_img, template_name, threshold = 0.8, region = None, *, scales = (1.0,), max_matches = 12, suppress_pad_frac = 0.5):
+            '''All non-overlapping hits across several template scales, as centers.
+
+            Builder Base zooms out before the Power P.E.K.K.A. scout, which shrinks every
+            building by ~22%.  Matching the same crop at 1.0 and at the zoomed scale keeps
+            the score high without a separate zoom-level template pack.  Hits from different
+            scales are merged by center distance, keeping the strongest score.
+            '''
+            try:
+                template = VisionService._load_template(template_name, screen_img)
+                if template is None:
+                    logger.error(f'''Template not found: {get_template_path(template_name)}''')
+                    return []
+                if region:
+                    (x, y, w, h) = region
+                    (h_screen, w_screen) = screen_img.shape[:2]
+                    if x + w > w_screen or y + h > h_screen:
+                        return []
+                    search_img = screen_img[y:y + h, x:x + w]
+                    (offset_x, offset_y) = (x, y)
+                else:
+                    search_img = screen_img
+                    (offset_x, offset_y) = (0, 0)
+                found = []
+                for raw_scale in scales:
+                    try:
+                        scale = float(raw_scale)
+                    except (TypeError, ValueError):
+                        continue
+                    if scale <= 0:
+                        continue
+                    if abs(scale - 1.0) < 0.001:
+                        scaled = template
+                    else:
+                        scaled = cv2.resize(
+                            template,
+                            (max(1, int(round(template.shape[1] * scale))),
+                             max(1, int(round(template.shape[0] * scale)))),
+                            interpolation = cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
+                    (t_h, t_w) = scaled.shape[:2]
+                    (s_h, s_w) = search_img.shape[:2]
+                    if t_w > s_w or t_h > s_h:
+                        continue
+                    result = cv2.matchTemplate(search_img, scaled, cv2.TM_CCOEFF_NORMED)
+                    work = result.copy()
+                    for _ in range(max(1, int(max_matches))):
+                        (_, max_val, _, max_loc) = cv2.minMaxLoc(work)
+                        if float(max_val) < threshold:
+                            break
+                        found.append((offset_x + int(max_loc[0]) + t_w // 2,
+                                      offset_y + int(max_loc[1]) + t_h // 2,
+                                      float(max_val)))
+                        pad_x = max(0, int(round(t_w * suppress_pad_frac)))
+                        pad_y = max(0, int(round(t_h * suppress_pad_frac)))
+                        y0 = max(0, int(max_loc[1]) - pad_y)
+                        y1 = min(work.shape[0], int(max_loc[1]) + t_h + pad_y)
+                        x0 = max(0, int(max_loc[0]) - pad_x)
+                        x1 = min(work.shape[1], int(max_loc[0]) + t_w + pad_x)
+                        work[y0:y1, x0:x1] = 0
+                merge_distance = max(12, int(0.02 * screen_img.shape[1]))
+                found.sort(key = (lambda item: item[2]), reverse = True)
+                centers = []
+                for (cx, cy, _score) in found:
+                    if all(math.dist((cx, cy), other) >= merge_distance for other in centers):
+                        centers.append((int(cx), int(cy)))
+                return centers
+            except Exception as e:
+                logger.error(f'''Error in find_all_template_centers_scaled ({template_name}): {e}''')
+                return []
+
+        
+        @staticmethod
+        def _masked_ncc(patch, template, mask):
+            '''Zero-mean normalized correlation over the masked pixels only.'''
+            if patch.shape[:2] != template.shape[:2]:
+                return -1.0
+            t = template[mask].astype(np.float32)
+            p = patch[mask].astype(np.float32)
+            if t.size == 0:
+                return -1.0
+            t -= t.mean()
+            p -= p.mean()
+            denominator = math.sqrt(float((t * t).sum()) * float((p * p).sum()))
+            if denominator <= 0:
+                return -1.0
+            return float((t * p).sum() / denominator)
+
+        
+        @staticmethod
+        def find_all_template_centers_family(screen_img, template_name, threshold = 0.72, region = None, *, scales = (0.22, 0.28, 0.34, 0.40, 0.46), max_matches = 3, suppress_pad_frac = 0.5, prefilter_threshold = 0.45):
+            '''All non-overlapping RGBA family-template hits, as full-resolution centers.
+
+            Family templates are wiki-art crops that include an alpha channel.  One template
+            per building level covers every level, while a plain in-game crop only covers the
+            level it was captured from.  The search runs on a half-resolution copy for speed:
+            an unmasked ``TM_CCOEFF_NORMED`` pass proposes candidates, then a masked NCC on
+            the alpha shape verifies them.  Transparent background pixels never contribute.
+            '''
+            try:
+                path = get_template_path(template_name)
+                template = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+                if template is None:
+                    logger.error(f'''Template not found: {path}''')
+                    return []
+                if template.ndim != 3 or template.shape[2] != 4:
+                    # A plain crop: use the normal matcher so mixed packs still work.
+                    return VisionService.find_all_template_centers_scaled(
+                        screen_img, template_name, threshold = threshold, region = region,
+                        scales = scales, max_matches = max_matches,
+                        suppress_pad_frac = suppress_pad_frac)
+                (alpha_y, alpha_x) = np.where(template[:, :, 3] > 0)
+                if len(alpha_x) == 0:
+                    return []
+                template = template[alpha_y.min():alpha_y.max() + 1, alpha_x.min():alpha_x.max() + 1]
+                if region:
+                    (x, y, w, h) = region
+                    (h_screen, w_screen) = screen_img.shape[:2]
+                    if x + w > w_screen or y + h > h_screen:
+                        return []
+                    search_full = screen_img[y:y + h, x:x + w]
+                    (offset_x, offset_y) = (x, y)
+                else:
+                    search_full = screen_img
+                    (offset_x, offset_y) = (0, 0)
+                search_img = cv2.resize(search_full, None, fx = 0.5, fy = 0.5,
+                                        interpolation = cv2.INTER_AREA)
+                (search_h, search_w) = search_img.shape[:2]
+                # The median only needs a representative sample; a 1/8 grid is 64x cheaper
+                # and gives the same grass colour, which is all the composite needs.
+                sample = search_img[::8, ::8].reshape(-1, 3)
+                background = np.median(sample, axis = 0).astype(np.float32)
+                alpha = template[:, :, 3:4].astype(np.float32) / 255.0
+                composite = (template[:, :, :3].astype(np.float32) * alpha
+                             + background * (1.0 - alpha)).astype(np.uint8)
+                found = []
+                for raw_scale in scales:
+                    try:
+                        scale = float(raw_scale)
+                    except (TypeError, ValueError):
+                        continue
+                    if scale <= 0:
+                        continue
+                    (t_w, t_h) = (max(1, int(round(template.shape[1] * scale))),
+                                  max(1, int(round(template.shape[0] * scale))))
+                    if t_w > search_w or t_h > search_h:
+                        continue
+                    scaled = cv2.resize(composite, (t_w, t_h), interpolation = cv2.INTER_AREA)
+                    result = cv2.matchTemplate(search_img, scaled, cv2.TM_CCOEFF_NORMED)
+                    work = result.copy()
+                    rgba = None
+                    mask = None
+                    for _ in range(max(1, int(max_matches))):
+                        (_, prefilter, _, loc) = cv2.minMaxLoc(work)
+                        if float(prefilter) < prefilter_threshold:
+                            break
+                        if rgba is None:
+                            rgba = cv2.resize(template, (t_w, t_h), interpolation = cv2.INTER_AREA)
+                            mask = cv2.resize(template[:, :, 3], (t_w, t_h),
+                                              interpolation = cv2.INTER_NEAREST) > 0
+                        if int(mask.sum()) >= 12:
+                            patch = search_img[int(loc[1]):int(loc[1]) + t_h,
+                                               int(loc[0]):int(loc[0]) + t_w]
+                            score = VisionService._masked_ncc(patch, rgba[:, :, :3], mask)
+                            if score >= threshold:
+                                found.append((offset_x + (int(loc[0]) + t_w // 2) * 2,
+                                              offset_y + (int(loc[1]) + t_h // 2) * 2,
+                                              float(score)))
+                        pad_x = max(0, int(round(t_w * suppress_pad_frac)))
+                        pad_y = max(0, int(round(t_h * suppress_pad_frac)))
+                        y0 = max(0, int(loc[1]) - pad_y)
+                        y1 = min(work.shape[0], int(loc[1]) + t_h + pad_y)
+                        x0 = max(0, int(loc[0]) - pad_x)
+                        x1 = min(work.shape[1], int(loc[0]) + t_w + pad_x)
+                        work[y0:y1, x0:x1] = -1.0
+                merge_distance = max(12, int(0.02 * screen_img.shape[1]))
+                found.sort(key = (lambda item: item[2]), reverse = True)
+                centers = []
+                for (cx, cy, _score) in found:
+                    if all(math.dist((cx, cy), other) >= merge_distance for other in centers):
+                        centers.append((int(cx), int(cy)))
+                return centers
+            except Exception as e:
+                logger.error(f'''Error in find_all_template_centers_family ({template_name}): {e}''')
+                return []
+
+        
+        @staticmethod
         def _template_best_match(screen_img, template_name, region = None):
             '''Best ``TM_CCOEFF_NORMED`` score and match center ``(x, y)``, or ``(0.0, None, None)``.'''
             
