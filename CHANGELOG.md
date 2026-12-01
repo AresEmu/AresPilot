@@ -28,6 +28,15 @@
   matched alongside the max-level crop, so either view counts.
 
 ### Fixed
+- **A dropped battle during a retry was counted as a successful deploy.** If the server
+  dropped the battle while a Power P.E.K.K.A. retry was placing a card, the retry read the
+  home screen as an empty troop bar and the caller ran the end rule on a battle that was
+  already gone. The abort is now propagated as a distinct `_BB_DEPLOY_BATTLE_OVER` result,
+  the stage loops leave the result screen/home immediately, and no drops are counted.
+- **Baby Dragon retries and abilities were changed by the Power P.E.K.K.A. work.** Dragon
+  retries use their original troop-switch-button detector again (2-3 tiles out), and the
+  documented 10-20 s ability activation is preserved (still skipped in Elixir mode). The
+  no-ability rule is scoped to Power P.E.K.K.A., whose cards are never re-tapped.
 - **Power P.E.K.K.A. retried deployed cards on night maps.** The portrait check required
   saturation ≥158 and brightness ≥160. A dimmed night-map portrait keeps sat ~158-162 while
   its brightness falls to ~160-181, so the saturation test passed and the retry tapped

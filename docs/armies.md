@@ -104,7 +104,7 @@ Per battle:
    to the border first; middle defenses are ignored. One Pekka per target, with extras
    distributed round-robin. Each Pekka gets its own drop point — extras are **not** stacked —
    so they do not walk as one clump. The Copter goes first, waits 1 s, then the Pekkas drop.
-7. **Missed cards** are retried 2–3 tiles out, up to 5 rounds. **Abilities are never fired.**
+7. **Missed cards** are retried 6–8 tiles out, up to 5 rounds. **Abilities are never fired.**
 8. **End rules**: Gold ends at 2 stars, Trophy plays both villages, Both waits for the natural
    result. There is no strategy-specific early end.
 

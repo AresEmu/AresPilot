@@ -882,6 +882,37 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(points, [(200, 900), (200, 900), (400, 400)])
         self.assertEqual(bot.window.screenshot.call_count, 4)
 
+    def test_a_dropped_battle_during_retry_is_propagated(self):
+        from app.core.bot import _BB_DEPLOY_BATTLE_OVER
+        bot = self.bot()
+        del bot._bb_redeploy_missed_cards  # use the real retry loop
+        live = ReadyCardTests.frame({1})
+        bot._bb_settle_card_states = Mock(return_value = live)
+        bot._bb_battle_over_now = Mock(side_effect = [False, True])  # settle, then aborted tap
+        bot._bb_tap_cards_onto = Mock(return_value = False)
+        bot.window.screenshot.return_value = live
+        left = bot._bb_redeploy_missed_cards(frame_16_9(), plan_hull(),
+                                             [ReadyCardTests.tap_point(1)], 'stage 2')
+        self.assertEqual(left, _BB_DEPLOY_BATTLE_OVER)
+        bot._bb_tap_cards_onto.assert_called_once()
+
+    def test_a_battle_over_result_is_not_counted_as_a_drop(self):
+        from app.core.bot import _BB_DEPLOY_BATTLE_OVER
+        bot = self.bot()
+        cards = [(200, 900), (300, 900)]
+        bot._bb_redeploy_missed_cards = Mock(return_value = _BB_DEPLOY_BATTLE_OVER)
+        placed = bot._bb_deploy_power_pekka_plan(frame_16_9(), plan_hull(), None, cards,
+                                                self.plan(), 'stage 2')
+        self.assertEqual(placed, _BB_DEPLOY_BATTLE_OVER)
+
+    def test_stage_one_maps_a_battle_over_result(self):
+        from app.core.bot import _BB_DEPLOY_BATTLE_OVER
+        bot = self.bot()
+        bot._bb_power_pekka_cards = Mock(return_value = ((100, 900), [(200, 900)]))
+        bot._bb_scout_power_pekka = Mock(return_value = self.plan())
+        bot._bb_deploy_power_pekka_plan = Mock(return_value = _BB_DEPLOY_BATTLE_OVER)
+        self.assertEqual(bot._deploy_bb_power_pekka(frame_16_9()), _BB_DEPLOY_BATTLE_OVER)
+
     def test_a_dropped_battle_is_not_clicked_on_the_home_screen(self):
         bot = self.bot()
         bot.vision.find_template.return_value = (80, 1300)  # the Battle button = home
