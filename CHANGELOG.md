@@ -28,6 +28,19 @@
   matched alongside the max-level crop, so either view counts.
 
 ### Fixed
+- **Stage 2 turned every Copter planning failure into a Pekkas-only attack.** The
+  `pekkas_only_fallback` path caught every `ScoutError`, so a real ground target with no
+  free Copter spot (or too few Pekka spots around it) silently bypassed the Copter-first
+  gate. The planner now raises `CopterTargetUnavailable` only when there is no perimeter
+  ground defense; that is the only error the stage-2 fallback catches. Every other
+  scouting/planning error leaves the battle as before.
+- **An unavailable post-deployment frame marked Pekkas as used.** When the stage-2 bar
+  re-read failed, the first `deployed` cards were assumed placed and added to
+  `_bb_stage2_used_points`, so a Pekka still on the bar could be skipped forever. The
+  round is now unverified and every card stays eligible for the next round.
+- **A missing pre-tap frame tapped a card blind.** If the portrait guard could not capture
+  the screen, `_bb_click_card_and_drop` still clicked the card, which could fire a deployed
+  troop's ability. It now waits and retries the guard before issuing the card click.
 - **An aborted first drop still tapped the machine and ran the diamond fallback.**
   `_bb_drop_troops` ignored the abort result from `_bb_tap_cards_onto`, so a battle that
   ended (or a lost capture) during the first Baby Dragon batch still clicked the machine

@@ -937,6 +937,17 @@ class DeployTests(unittest.TestCase):
         # Only the card tap; no field tap lands on the village/home UI.
         self.assertEqual(points, [(200, 900)])
 
+    def test_a_missing_guard_frame_is_waited_out_before_the_card_tap(self):
+        bot = self.bot()
+        frame = frame_16_9()
+        bot.window.screenshot.side_effect = [None, frame, frame]
+        self.assertTrue(bot._bb_click_card_and_drop((200, 900), (400, 400),
+                                                    guard_undeployed = True))
+        points = [(call.args[0], call.args[1]) for call in bot.input.click.call_args_list]
+        # Nothing is clicked until a frame confirms the portrait is still bright.
+        self.assertEqual(points, [(200, 900), (400, 400)])
+        bot.stop_event.wait.assert_any_call(0.3)
+
     def test_a_connection_blip_does_not_burn_a_retry_round(self):
         bot = self.bot()
         del bot._bb_redeploy_missed_cards  # use the real retry loop
@@ -1126,6 +1137,16 @@ class Stage2Tests(unittest.TestCase):
         self.assertEqual(bot._bb_trophy_deploy_stage2_power_pekka(frame_16_9()), (0, 3))
         self.assertEqual(bot._bb_stage2_used_points, set())
 
+    def test_a_missing_post_deploy_frame_leaves_cards_eligible(self):
+        bot = self.bot()
+        cards = self.cards(3)
+        bot._bb_power_pekka_cards = Mock(return_value = (None, cards))
+        bot._bb_scout_power_pekka = Mock(return_value = self.plan(3))
+        bot._bb_deploy_power_pekka_plan = Mock(return_value = 2)
+        bot.window.screenshot.return_value = None
+        self.assertEqual(bot._bb_trophy_deploy_stage2_power_pekka(frame_16_9()), (0, 3))
+        self.assertEqual(bot._bb_stage2_used_points, set())
+
     def test_copter_without_a_ground_target_still_deploys_the_pekkas(self):
         bot = self.bot()
         cards = self.cards(7)
@@ -1220,6 +1241,23 @@ class ScoutFallbackTests(unittest.TestCase):
         with patch('app.core.bot.bb_power_pekka.scout_defenses', return_value = hits):
             with self.assertRaises(bb_power_pekka.ScoutError):
                 bot._bb_scout_power_pekka(frame_16_9(), plan_hull(), 3, copter = True)
+
+    def test_other_copter_failures_are_not_turned_into_pekkas_only(self):
+        from app.core.bot import Bot
+        bot = Bot.__new__(Bot)
+        bot.vision = Mock()
+        bot._bb_defense_manifest = Mock()
+        hits = [bb_power_pekka.DefenseHit('Cannon', 1280, 475, False, 7.0)]
+        error = bb_power_pekka.ScoutError(
+            'no free Copter drop spot 2-8 tiles outside the border')
+        with patch('app.core.bot.bb_power_pekka.scout_defenses', return_value = hits):
+            with patch('app.core.bot.bb_power_pekka.plan_deployment',
+                       side_effect = error) as plan:
+                with self.assertRaises(bb_power_pekka.ScoutError):
+                    bot._bb_scout_power_pekka(
+                        frame_16_9(), plan_hull(), 3,
+                        copter = True, pekkas_only_fallback = True)
+        plan.assert_called_once()
 
 
 class FastForwardTests(unittest.TestCase):

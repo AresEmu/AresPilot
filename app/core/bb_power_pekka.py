@@ -124,6 +124,13 @@ class ManifestError(ScoutError):
     '''The defense template pack is missing or invalid.'''
 
 
+class CopterTargetUnavailable(ScoutError):
+    '''No ground-only defense on the outer ring for the Copter.
+
+    Stage 2 may continue with the Pekkas when this is the only failure; every other
+    planning/scouting error stays fatal (the Copter-first gate must not be bypassed).'''
+
+
 @dataclass(frozen = True)
 class DefenseSpec:
     name: str
@@ -541,7 +548,7 @@ def plan_deployment(frame, hull, hits, pekka_count, *, copter = True,
     if copter:
         ground_ring = _perimeter_targets(hull, hits, w, ground_only = True)
         if not ground_ring:
-            raise ScoutError('no ground defense was found around the base perimeter')
+            raise CopterTargetUnavailable('no ground defense was found around the base perimeter')
         copter_target = min(
             ground_ring,
             key = lambda item: (-item[1].strength, item[0], item[1].name))[1]

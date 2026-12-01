@@ -2230,22 +2230,28 @@ Okay button. Returns True when the popup was found and closed.'''
             if select:
                 if guard_undeployed:
                     shot = self.window.screenshot()
-                    if shot is not None:
-                        self._update_config_size(shot)
-                        if self._handle_connection_error(shot):
-                            # The dialog swallowed the tap: wait for it to clear and check
-                            # the same card again instead of tapping the card behind it.
-                            continue
-                        slot_x = self._bb_card_slot_x(card[0], shot.shape[1])
-                        undeployed = self._bb_card_undeployed(shot, slot_x)
-                        if not undeployed:
-                            if self.vision.find_template(shot, 'attack.png', region = VisionService.bottom_half_region(shot))[0]:
-                                # The bar is gone because the battle ended (server drop),
-                                # not because this card was deployed: do not count it.
-                                logger.info('Builder Base: battle is over before the drop - leaving it')
-                                return False
-                            logger.info('Builder Base: card at x=%d is already deployed — not tapping it (ability stays unused)', card[0])
-                            return True
+                    if shot is None:
+                        # Without a frame the portrait cannot be checked; a blind tap on
+                        # a deployed card would fire its ability.  Wait and retry the
+                        # guard instead of clicking.
+                        if self.stop_event.wait(0.3):
+                            return False
+                        continue
+                    self._update_config_size(shot)
+                    if self._handle_connection_error(shot):
+                        # The dialog swallowed the tap: wait for it to clear and check
+                        # the same card again instead of tapping the card behind it.
+                        continue
+                    slot_x = self._bb_card_slot_x(card[0], shot.shape[1])
+                    undeployed = self._bb_card_undeployed(shot, slot_x)
+                    if not undeployed:
+                        if self.vision.find_template(shot, 'attack.png', region = VisionService.bottom_half_region(shot))[0]:
+                            # The bar is gone because the battle ended (server drop),
+                            # not because this card was deployed: do not count it.
+                            logger.info('Builder Base: battle is over before the drop - leaving it')
+                            return False
+                        logger.info('Builder Base: card at x=%d is already deployed — not tapping it (ability stays unused)', card[0])
+                        return True
                 self.input.click(card[0], card[1], pause = _BB_CARD_SELECT_PAUSE, rand = False)
             shot = self.window.screenshot()
             if shot is None:
@@ -2687,8 +2693,11 @@ Okay button. Returns True when the popup was found and closed.'''
         if copter and pekkas_only_fallback:
             try:
                 return bb_power_pekka.plan_deployment(frame, hull, hits, pekka_count, copter = True)
-            except bb_power_pekka.ScoutError as e:
-                logger.warning('Builder Base (Power P.E.K.K.A.): Copter target unavailable (%s) — planning the Pekkas only', e)
+            except bb_power_pekka.CopterTargetUnavailable as e:
+                # Only the documented "no perimeter ground target" case may drop the
+                # Copter.  Any other failure (no free spot, pad too exposed, too few
+                # Pekka spots) must stay fatal instead of becoming a Pekkas-only attack.
+                logger.warning('Builder Base (Power P.E.K.K.A.): Copter target unavailable (%s) - planning the Pekkas only', e)
                 return bb_power_pekka.plan_deployment(frame, hull, hits, pekka_count, copter = False)
         return bb_power_pekka.plan_deployment(frame, hull, hits, pekka_count, copter = copter)
 
@@ -2884,20 +2893,25 @@ Okay button. Returns True when the popup was found and closed.'''
         # rejected ones.  Only cards whose portrait dimmed are marked used, so a card the
         # game did not take is offered again next round instead of being silently skipped.
         placed_cards = new_pekkas
+        verified = True
         if deployed < len(new_pekkas):
             after = self.window.screenshot()
-            if after is not None:
+            if after is None:
+                # The dropped subset is not known without a frame, so no Pekka can be
+                # marked used: leave all of them eligible for the next round.
+                logger.warning('Builder Base (Power P.E.K.K.A., stage 2): post-deployment screenshot unavailable - cards stay eligible')
+                verified = False
+            else:
                 self._update_config_size(after)
                 live = self._bb_missed_card_points(after, new_pekkas)
                 placed_cards = [card for card in new_pekkas
                                 if not any(abs(card[0] - point[0]) <= half_step
                                            for point in live)]
-            else:
-                placed_cards = new_pekkas[:deployed]
-        used_points.update(placed_cards)
+        if verified:
+            used_points.update(placed_cards)
         if copter_card is not None and plan.copter_point is not None:
             self._bb_stage2_copter_done = True
-        return (len(placed_cards), len(new_pekkas))
+        return (0 if not verified else len(placed_cards), len(new_pekkas))
 
     
     def _deploy_bb_battle_or_flying_machine(self, strategy):
