@@ -5,6 +5,7 @@ numpy>=2.2
 pytesseract>=0.3.13
 Pillow>=12.0
 
-# Tesseract itself is NOT a pip package: place a Tesseract 5 install (tesseract.exe,
+# Linux: sudo apt install adb tesseract-ocr  (see README, Ubuntu / Linux).
+# Windows: Tesseract itself is NOT a pip package: place a Tesseract 5 install (tesseract.exe,
 # its DLLs and tessdata/) in tesseract_bundle/ — see README.
 # Build the exe with: pyinstaller AresPilot.spec   (pip install pyinstaller)

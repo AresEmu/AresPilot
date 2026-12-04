@@ -24,7 +24,7 @@ class LogsPage(QWidget):
         layout.setSpacing(SPACING['md'])
         layout.addWidget(PageTitle('Logs'))
         btn_row = QHBoxLayout()
-        open_btn = neutral_button('Open in Explorer')
+        open_btn = neutral_button('Open in Explorer' if sys.platform == 'win32' else 'Open folder')
         open_btn.clicked.connect(self._open_in_explorer)
         btn_row.addWidget(open_btn)
         clear_btn = neutral_button('Clear view')

@@ -13,6 +13,7 @@
 [**Download**](https://github.com/AresEmu/AresPilot/releases/latest) ·
 [Quick start](#quick-start) ·
 [Features](#features) ·
+[Ubuntu / Linux](#ubuntu--linux) ·
 [Troubleshooting](#troubleshooting) ·
 [Changelog](CHANGELOG.md)
 
@@ -107,9 +108,72 @@ what it is doing; **Stop** ends the run and shows a summary.
 
 ## Requirements
 
-- Windows 10 or 11
+- Windows 10 or 11 — or Ubuntu 24.04+ with an Android device over adb, see [Ubuntu / Linux](#ubuntu--linux)
 - Clash of Clans on Google Play Games for PC, with the October 2026 UI, in English
 - A 16:9 game picture (tested at 2560×1440; other 16:9 sizes are scaled)
+
+## Ubuntu / Linux
+
+Google Play Games for PC does not exist on Linux, so there the game runs on an **Android
+device reached with adb** and AresPilot drives that device: Waydroid, an Android emulator, or
+a phone on USB. Screenshots come from `adb screencap`; taps, drags and the mouse wheel are
+injected through the [scrcpy](https://github.com/Genymobile/scrcpy) server (no root).
+
+> [!NOTE]
+> The Linux backend is new. Its capture and input code is covered by automated tests against
+> a simulated device, but it has **not yet been run against the real game**. The templates
+> were captured on Google Play Games; if the log fills with `... .png not found` on a 16:9
+> device, please open an issue with a screenshot taken by `python tools/grab.py`.
+
+### Install
+
+Download `arespilot_<version>_amd64.deb` (Ubuntu 24.04 or newer) and install it:
+
+```
+sudo apt install ./arespilot_1.2.2_amd64.deb
+```
+
+It pulls in `adb` and `tesseract-ocr`. Start **AresPilot** from the applications menu, or run
+`arespilot`.
+
+### Set up the device
+
+1. Connect it so that `adb devices` lists it as `device`:
+   - **Phone**: turn on *USB debugging* in the developer options, plug it in and accept the
+     prompt on its screen.
+   - **Emulator** (Android Studio, Genymotion, ...): start it; it shows up on its own.
+   - **Waydroid**: start the session; AresPilot connects to `192.168.240.112:5555` itself.
+2. Open Clash of Clans on the device, language **English**.
+3. In AresPilot open **Settings → Game device**, select the device and press **Test**. It must
+   show a landscape 16:9 or 16:10 size and `Device OK to use.`
+4. Not 16:9 (most phones are taller)? Press **Set device to 16:9**, then fully close and
+   reopen Clash. Android now draws in a 16:9 area with black bars. Leave it on while the bot
+   plays; **Restore device resolution** (or `adb shell wm size reset`) undoes it.
+   On Waydroid set the size before starting the session instead:
+
+   ```
+   waydroid prop set persist.waydroid.width 1920
+   waydroid prop set persist.waydroid.height 1080
+   ```
+
+Then use the Run page as on Windows. Keep the device's screen on and the game in front.
+Settings and logs are in `~/.local/share/AresPilot`.
+
+### Run from source or build the package
+
+```
+sudo apt install adb tesseract-ocr python3-venv libxcb-cursor0
+git clone https://github.com/AresEmu/AresPilot.git
+cd AresPilot
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+python main.py
+```
+
+Build the `.deb` with `pip install pyinstaller` and `packaging/linux/build_deb.sh`.
+
+`ARESPILOT_ADB` points at another adb binary. On Windows, `ARESPILOT_BACKEND=android` makes
+AresPilot drive an Android emulator over adb instead of Google Play Games.
 
 ## Troubleshooting
 
@@ -213,7 +277,9 @@ MIT, see [LICENSE](LICENSE).
   released under the same MIT license.
 
 If you reuse this code, keep both copyright notices, as the MIT license requires. Tesseract,
-bundled into the exe, ships under the Apache 2.0 license.
+bundled into the exe, ships under the Apache 2.0 license. The scrcpy server in
+`app/services/android/vendor/` is © Genymobile and Romain Vimont, Apache 2.0
+(`LICENSE.scrcpy` next to it).
 
 ## Disclaimer
 

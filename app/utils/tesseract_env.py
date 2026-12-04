@@ -1,6 +1,7 @@
 '''Resolve Tesseract OCR for development and for PyInstaller one-file builds.'''
 from __future__ import annotations
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -46,7 +47,8 @@ Point pytesseract at tesseract.exe and set TESSDATA_PREFIX to the ``tessdata`` f
 Resolution order:
 1. ``TESSERACT_CMD`` env var (full path to tesseract.exe)
 2. Frozen app: ``sys._MEIPASS/tesseract.exe`` and ``sys._MEIPASS/tessdata/``
-3. Dev default: ``C:\\Program Files\\Tesseract-OCR\\tesseract.exe``
+3. Linux / macOS: ``tesseract`` on ``PATH`` (``sudo apt install tesseract-ocr``)
+4. Windows dev default: ``C:\\Program Files\\Tesseract-OCR\\tesseract.exe``
 '''
     
     try:
@@ -56,8 +58,19 @@ Resolution order:
             cmd = Path(os.environ['TESSERACT_CMD'])
             pytesseract.pytesseract.tesseract_cmd = str(cmd)
             td = _tessdata_dir(cmd.parent)
-            os.environ['TESSDATA_PREFIX'] = str(td.resolve()) + os.sep
+            # A system install (Linux, macOS) finds its own tessdata: only point at a
+            # ``tessdata`` folder that really sits next to the binary (Windows layout).
+            if td.is_dir():
+                os.environ['TESSDATA_PREFIX'] = str(td.resolve()) + os.sep
             logger.debug('Tesseract from TESSERACT_CMD: %s, tessdata=%s', cmd, td)
+            return None
+        if sys.platform != 'win32':
+            found = shutil.which('tesseract')
+            if found:
+                pytesseract.pytesseract.tesseract_cmd = found
+                logger.debug('Tesseract from PATH: %s', found)
+                return None
+            logger.error('Tesseract not found. Install it with: sudo apt install tesseract-ocr  (or set TESSERACT_CMD). OCR will not work until Tesseract is available.')
             return None
         if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
             base = Path(sys._MEIPASS)

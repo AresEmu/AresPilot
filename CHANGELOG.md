@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Ubuntu / Linux version.** On Linux the game runs on an Android device reached with adb
+  (Waydroid, an emulator or a phone): screenshots come from `adb screencap`, taps, drags and
+  the mouse wheel go through the scrcpy server's control channel, without root. Settings
+  lists the adb devices instead of windows, and "Set device to 16:9" gives a tall phone a
+  16:9 picture with `wm size`. Packaged as a `.deb` (`packaging/linux/build_deb.sh`).
+  Not yet tried against the real game: see the note in the README.
+- `ARESPILOT_BACKEND=android` uses the same adb backend on Windows.
+
+### Changed
+- The Windows window, input and display code moved unchanged to `app/services/win32/`;
+  `app/services/window.py`, `input.py` and `display.py` now pick the backend.
+
 ## 1.2.2
 
 ### Fixed

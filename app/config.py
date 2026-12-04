@@ -1,6 +1,7 @@
 import json
 import sys
 from typing import Any, Dict, List, Optional, Tuple
+from app.services.backend import IS_ANDROID
 from app.utils.common import APP_NAME, get_resource_path
 from app.utils.logger import setup_logger
 logger = setup_logger('Config')
@@ -39,8 +40,12 @@ Settings → Game window) so they can pick the correct window manually.
         box = QMessageBox(parent)
         box.setIcon(QMessageBox.Icon.Critical)
         box.setWindowTitle(APP_NAME)
-        box.setText('Clash of Clans window not found.\nOpen the game, then press Start.')
-        box.setInformativeText('If the game is already open, choose the correct window manually in Settings → Game window.')
+        if IS_ANDROID:
+            box.setText('No Android device found.\nStart Waydroid or the emulator (or plug the phone in), open the game, then press Start.')
+            box.setInformativeText('Settings → Game device lists what adb sees. A phone needs USB debugging on and the prompt on its screen accepted.')
+        else:
+            box.setText('Clash of Clans window not found.\nOpen the game, then press Start.')
+            box.setInformativeText('If the game is already open, choose the correct window manually in Settings → Game window.')
         config_btn = None
         if not on_configure is None:
             config_btn = box.addButton('Open configuration', QMessageBox.ButtonRole.ActionRole)
@@ -87,6 +92,8 @@ is an optional callback used by the window-not-found dialog's 'Open configuratio
     try:
         from PySide6.QtWidgets import QMessageBox
         msg = 'Aspect ratio not supported (resize the game window to ~16:9 or ~16:10).'
+        if IS_ANDROID:
+            msg = f'The device shows {w}x{h}: the bot needs a landscape 16:9 or 16:10 picture.\nOpen Clash of Clans; if the shape is still wrong use Settings → Set device to 16:9.'
         QMessageBox.critical(parent, APP_NAME, msg)
         
         try:

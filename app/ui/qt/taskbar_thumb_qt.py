@@ -37,7 +37,7 @@ class QtTaskbarThumb(QObject):
             return False
         
         try:
-            from app.services.taskbar_thumb import TaskbarThumb
+            from app.services.win32.taskbar_thumb import TaskbarThumb
             self._impl = TaskbarThumb(on_start = self._run_page.request_start_from_taskbar, on_stop = self._run_page.request_stop_from_taskbar)
             ok = self._impl.setup(hwnd, window.windowTitle())
             if not ok:

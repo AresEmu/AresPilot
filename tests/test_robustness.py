@@ -20,7 +20,7 @@ class SharedLogHandlerTests(unittest.TestCase):
 class LostWindowTests(unittest.TestCase):
 
     def service(self):
-        from app.services.window import WindowService
+        from app.services.win32.window import WindowService
         ws = WindowService.__new__(WindowService)
         ws.hwnd = 1234
         ws._last_find_attempt = 0.0

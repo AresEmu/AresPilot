@@ -46,8 +46,8 @@ SIDEBAR_WIDTH = 196
 WINDOW_DEFAULT = (960, 680)
 WINDOW_MIN = (760, 540)
 
-_SANS_CANDIDATES = ('SF Pro Text', 'Segoe UI Variable Text', 'Inter', 'Segoe UI')
-_MONO_CANDIDATES = ('SF Mono', 'Cascadia Mono', 'Cascadia Code', 'Consolas')
+_SANS_CANDIDATES = ('SF Pro Text', 'Segoe UI Variable Text', 'Inter', 'Segoe UI', 'Ubuntu Sans', 'Ubuntu', 'Noto Sans', 'Cantarell', 'DejaVu Sans')
+_MONO_CANDIDATES = ('SF Mono', 'Cascadia Mono', 'Cascadia Code', 'Consolas', 'Ubuntu Sans Mono', 'Ubuntu Mono', 'Noto Sans Mono', 'DejaVu Sans Mono')
 SANS_FONT = 'Segoe UI'
 MONO_FONT = 'Consolas'
 

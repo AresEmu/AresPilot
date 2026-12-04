@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt as _Qt
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow, QDoubleSpinBox, QSpinBox, QVBoxLayout, QWidget
 from app.config import resolve_aspect_key
+from app.services.backend import IS_ANDROID
 from app.services.display import DisplayService
 from app.services.window import DescendantInfo, WindowCandidate, WindowService
 from app.ui.qt.theme import SPACING, TOKENS
@@ -19,24 +20,31 @@ class WindowInfoDialog(QDialog):
     
     def __init__(self, parent, candidate, descendants):
         super().__init__(parent)
-        self.setWindowTitle('Window info')
+        self.setWindowTitle('Device info' if IS_ANDROID else 'Window info')
         self.setModal(True)
         self.resize(640, 460)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(SPACING['lg'], SPACING['lg'], SPACING['lg'], SPACING['lg'])
         layout.setSpacing(SPACING['sm'])
-        header = QLabel(f'''Top-level: {candidate.title or '(no title)'}\nClass: {candidate.top_class}    hwnd={candidate.top_hwnd}''')
+        if IS_ANDROID:
+            header = QLabel(f'''Device: {candidate.title or '(unknown model)'}\nSerial: {candidate.child_class}''')
+        else:
+            header = QLabel(f'''Top-level: {candidate.title or '(no title)'}\nClass: {candidate.top_class}    hwnd={candidate.top_hwnd}''')
         header.setWordWrap(True)
         header.setStyleSheet(f'''color: {TOKENS['text']};''')
         layout.addWidget(header)
         count = len(descendants)
         surfaces = sum([ 1 for d in descendants if d.is_surface ])
-        summary = QLabel(f'''{count} child window(s), {surfaces} game surface(s). Surfaces are marked [surface].''')
+        if IS_ANDROID:
+            summary = QLabel('What adb reports for this device.')
+        else:
+            summary = QLabel(f'''{count} child window(s), {surfaces} game surface(s). Surfaces are marked [surface].''')
         summary.setStyleSheet(f'''color: {TOKENS['text_muted']};''')
         layout.addWidget(summary)
         listing = QListWidget()
         listing.setObjectName('WindowInfoList')
-        mono = QFont('Consolas')
+        from app.ui.qt import theme
+        mono = QFont(theme.MONO_FONT)
         mono.setStyleHint(QFont.StyleHint.Monospace)
         listing.setFont(mono)
         if descendants:
@@ -182,8 +190,11 @@ class SettingsPage(QWidget):
 
     def _build_window_card(self):
         card = Card()
-        card.card_layout.addWidget(SectionTitle('Game window'))
-        hint = QLabel("If the bot can't find Clash of Clans, pick the Google Play Games window below and press Test. Windows with a game surface are listed first.")
+        card.card_layout.addWidget(SectionTitle('Game device' if IS_ANDROID else 'Game window'))
+        if IS_ANDROID:
+            hint = QLabel('The game runs on an Android device reached with adb: Waydroid, an emulator or a phone with USB debugging on. The first device online is used; with more than one, pick yours below and press Use this device. Test takes a screenshot and checks its shape.')
+        else:
+            hint = QLabel("If the bot can't find Clash of Clans, pick the Google Play Games window below and press Test. Windows with a game surface are listed first.")
         hint.setWordWrap(True)
         hint.setStyleSheet(f'''color: {TOKENS['text_muted']}; font-size: 12px;''')
         card.card_layout.addWidget(hint)
@@ -206,7 +217,7 @@ class SettingsPage(QWidget):
         self._btn_info = neutral_button('Info', parent = card)
         self._btn_info.clicked.connect(self._on_window_info)
         row.addWidget(self._btn_info)
-        self._btn_use = primary_button('Use this window', parent = card)
+        self._btn_use = primary_button('Use this device' if IS_ANDROID else 'Use this window', parent = card)
         self._btn_use.clicked.connect(self._on_use_window)
         row.addWidget(self._btn_use)
         row.addStretch()
@@ -216,15 +227,18 @@ class SettingsPage(QWidget):
         card.card_layout.addLayout(row)
         card.card_layout.addWidget(Separator())
         card.card_layout.addWidget(SectionTitle('Display'))
-        disp_hint = QLabel("Ultrawide / 21:9 monitor? Google Play Games locks the game to your display's aspect at launch, so it renders 21:9 (unsupported). Fix: click below to switch to 16:9, FULLY close and reopen Clash, then restore your display — the running game stays 16:9.")
+        if IS_ANDROID:
+            disp_hint = QLabel('The bot needs a 16:9 (or 16:10) picture and most phones are taller. Click below to make the device render in 16:9 (adb shell wm size), then FULLY close and reopen Clash. Keep it on while the bot plays; Restore puts the device back when you are done. On Waydroid set the size with "waydroid prop set" instead (see the README).')
+        else:
+            disp_hint = QLabel("Ultrawide / 21:9 monitor? Google Play Games locks the game to your display's aspect at launch, so it renders 21:9 (unsupported). Fix: click below to switch to 16:9, FULLY close and reopen Clash, then restore your display — the running game stays 16:9.")
         disp_hint.setWordWrap(True)
         disp_hint.setStyleSheet(f'''color: {TOKENS['text_muted']}; font-size: 12px;''')
         card.card_layout.addWidget(disp_hint)
         disp_row = QHBoxLayout()
-        self._btn_disp_169 = neutral_button('Switch display to 16:9', parent = card)
+        self._btn_disp_169 = neutral_button('Set device to 16:9' if IS_ANDROID else 'Switch display to 16:9', parent = card)
         self._btn_disp_169.clicked.connect(self._on_switch_display_169)
         disp_row.addWidget(self._btn_disp_169)
-        self._btn_disp_restore = neutral_button('Restore my display', parent = card)
+        self._btn_disp_restore = neutral_button('Restore device resolution' if IS_ANDROID else 'Restore my display', parent = card)
         self._btn_disp_restore.clicked.connect(self._on_restore_display)
         disp_row.addWidget(self._btn_disp_restore)
         disp_row.addStretch()
@@ -297,22 +311,20 @@ class SettingsPage(QWidget):
             if selected_row >= 0:
                 self._window_list.setCurrentRow(selected_row)
             if not self._candidates:
-                self._window_status.setText('No visible windows found. Open the game, then Refresh.')
+                self._window_status.setText('No device listed by adb. Start Waydroid or the emulator, or plug the phone in with USB debugging on, then Refresh.' if IS_ANDROID else 'No visible windows found. Open the game, then Refresh.')
             elif saved.is_set():
-                self._window_status.setText(f'''Pinned window: {saved.title or '(saved)'}''')
+                self._window_status.setText(f'''Pinned device: {saved.child_class}''' if IS_ANDROID else f'''Pinned window: {saved.title or '(saved)'}''')
             else:
                 self._window_status.setText('Using auto-detect.')
             self._update_window_buttons()
             return None
-        except Exception:
-            exc = None
+        except Exception as exc:
             logger.warning(f'''Could not enumerate windows: {exc}''')
             self._candidates = []
-            exc = None
-            del exc
-
-        exc = None
-        del exc
+            if IS_ANDROID:
+                self._window_list.clear()
+                self._window_status.setText(str(exc))
+                self._update_window_buttons()
 
     
     def _muted_brush(self):
@@ -334,6 +346,8 @@ class SettingsPage(QWidget):
         cand = self._selected_candidate()
         if cand is None:
             return None
+        if IS_ANDROID:
+            return self._on_test_device(cand)
         if not cand.is_game:
             self._window_status.setText('No Google Play Games surface (CROSVM) under this window — pick the game window.')
             return None
@@ -371,7 +385,28 @@ class SettingsPage(QWidget):
         del exc
 
     
+    def _on_test_device(self, cand):
+        '''Android: one screenshot of the device, then its size and shape.'''
+        if not cand.is_game:
+            self._window_status.setText(f'This device is "{cand.state}". Accept the USB debugging prompt on its screen (or reconnect it), then Refresh.')
+            return None
+        size = WindowService().window_pixel_size(cand.child_hwnd)
+        if size is None:
+            self._window_status.setText('Could not take a screenshot of this device. Is its screen on and unlocked?')
+            return None
+        lines = [f'Screenshot of {cand.child_class}: {self._aspect_label(*size)}']
+        if size[0] < size[1]:
+            lines.append('The screen is in portrait — open Clash of Clans, then press Test again.')
+        elif resolve_aspect_key(*size) is None:
+            lines.append('Shape not supported — use "Set device to 16:9" below, then restart Clash.')
+        else:
+            lines.append('Device OK to use.')
+        self._window_status.setText('\n'.join(lines))
+        return None
+
     def _on_switch_display_169(self):
+        if IS_ANDROID:
+            return self._on_set_device_169()
         (ok, size, reason) = self._display.switch_to_16_9()
         if ok and reason == 'already_16_9':
             self._window_status.setText('Your display is already 16:9 — just (re)launch Clash in Google Play Games and it will render 16:9.')
@@ -384,7 +419,33 @@ class SettingsPage(QWidget):
         self._flash_status_bar('Display set to 16:9' if ok else 'Display switch failed')
 
 
+    def _on_set_device_169(self):
+        (ok, size, reason) = self._display.switch_to_16_9()
+        if ok and reason == 'already_16_9':
+            self._window_status.setText(f'The device already renders {size[0]}x{size[1]}, a supported shape. Open Clash and press Test.')
+        elif ok:
+            self._window_status.setText(f'Device set to {size[0]}x{size[1]} (16:9). Now FULLY close and reopen Clash, then press Test.')
+        elif reason == 'no_device':
+            self._window_status.setText('No Android device connected.')
+        else:
+            self._window_status.setText('Could not change the device resolution (see the Logs page).')
+        self._flash_status_bar('Device set to 16:9' if ok else 'Resolution change failed')
+
+    def _on_restore_device(self):
+        (ok, size, reason) = self._display.restore()
+        if ok:
+            self._window_status.setText('Device back to its own resolution.')
+        elif reason == 'nothing_to_restore':
+            self._window_status.setText('Nothing to restore — the device has no resolution override.')
+        elif reason == 'no_device':
+            self._window_status.setText('No Android device connected.')
+        else:
+            self._window_status.setText('Could not restore the device. Run: adb shell wm size reset')
+        self._flash_status_bar('Device restored' if ok else 'Restore failed')
+
     def _on_restore_display(self):
+        if IS_ANDROID:
+            return self._on_restore_device()
         (ok, size, reason) = self._display.restore()
         if ok:
             self._window_status.setText(f'''Display restored to {size[0]}x{size[1]}. If you relaunched Clash while in 16:9 it stays 16:9 — press Test to confirm, then Start.''')
@@ -420,8 +481,8 @@ class SettingsPage(QWidget):
         if cand is None:
             return None
         save_window_selection(cand.to_selection())
-        self._window_status.setText(f'''Pinned: {cand.title or '(no title)'}. Press Test to verify.''')
-        self._flash_status_bar('Window saved')
+        self._window_status.setText(f'''Pinned: {(cand.child_class if IS_ANDROID else cand.title) or '(no title)'}. Press Test to verify.''')
+        self._flash_status_bar('Device saved' if IS_ANDROID else 'Window saved')
 
     
     def _on_auto_detect(self):

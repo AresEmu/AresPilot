@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=AresPilot
+Comment=Clash of Clans autopilot (Android device over ADB)
+Exec=/opt/arespilot/AresPilot
+Icon=arespilot
+Terminal=false
+Categories=Utility;
+StartupWMClass=AresPilot
