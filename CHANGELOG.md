@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
 
 ### Added
 - **Barch strategy** (Home Village): 22 Barbarian + Archer drops along a lap of the village.
