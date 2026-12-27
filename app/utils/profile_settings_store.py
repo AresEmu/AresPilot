@@ -5,9 +5,6 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 from app.utils.common import ensure_dir, get_user_app_data_dir
-EARTHQUAKE_METHOD_CURVE = 'Curve Placement'
-EARTHQUAKE_METHOD_RANDOM = 'Random Placement'
-EARTHQUAKE_METHOD_OPTIONS = (EARTHQUAKE_METHOD_CURVE, EARTHQUAKE_METHOD_RANDOM)
 SETTINGS_FILENAME = 'settings.json'
 WALL_UPGRADE_THRESHOLD_M_DEFAULT = 3
 WALL_UPGRADE_THRESHOLD_M_MAX = 20
@@ -23,7 +20,6 @@ UPGRADE_ORDER_OPTIONS = (UPGRADE_ORDER_PRICIEST, UPGRADE_ORDER_CHEAPEST)
 
 @dataclass
 class ProfileSettings:
-    earthquake_method: 'str' = EARTHQUAKE_METHOD_CURVE
     wall_upgrade_threshold_m: 'int' = WALL_UPGRADE_THRESHOLD_M_DEFAULT
     bb_wall_upgrade_threshold_m: 'float' = BB_WALL_UPGRADE_THRESHOLD_M_DEFAULT
     reserve_builders: 'int' = RESERVE_BUILDERS_DEFAULT
@@ -34,18 +30,6 @@ def get_settings_path():
     dest = get_user_app_data_dir() / SETTINGS_FILENAME
     ensure_dir(dest.parent)
     return dest
-
-
-def _normalize_earthquake_method(raw):
-    if raw == EARTHQUAKE_METHOD_RANDOM or raw == EARTHQUAKE_METHOD_CURVE:
-        return str(raw)
-    if isinstance(raw, str):
-        s = raw.strip().lower()
-        if s == 'random placement':
-            return EARTHQUAKE_METHOD_RANDOM
-        if s == 'curve placement':
-            return EARTHQUAKE_METHOD_CURVE
-    return EARTHQUAKE_METHOD_CURVE
 
 
 def _normalize_wall_threshold_m(raw):
@@ -103,7 +87,6 @@ def load_profile_settings():
         if not isinstance(raw, dict):
             return ProfileSettings()
         return ProfileSettings(
-            earthquake_method = _normalize_earthquake_method(raw.get('earthquake_method')),
             wall_upgrade_threshold_m = _normalize_wall_threshold_m(raw.get('wall_upgrade_threshold_m', WALL_UPGRADE_THRESHOLD_M_DEFAULT)),
             bb_wall_upgrade_threshold_m = _bb_wall_threshold_from_json(raw),
             reserve_builders = _normalize_reserve_builders(raw.get('reserve_builders', RESERVE_BUILDERS_DEFAULT)),
@@ -117,7 +100,6 @@ def save_profile_settings(settings):
     path = get_settings_path()
     path.parent.mkdir(parents = True, exist_ok = True)
     normalized = ProfileSettings(
-        earthquake_method = _normalize_earthquake_method(settings.earthquake_method),
         wall_upgrade_threshold_m = _normalize_wall_threshold_m(getattr(settings, 'wall_upgrade_threshold_m', WALL_UPGRADE_THRESHOLD_M_DEFAULT)),
         bb_wall_upgrade_threshold_m = _normalize_bb_wall_threshold_m(getattr(settings, 'bb_wall_upgrade_threshold_m', BB_WALL_UPGRADE_THRESHOLD_M_DEFAULT)),
         reserve_builders = _normalize_reserve_builders(getattr(settings, 'reserve_builders', RESERVE_BUILDERS_DEFAULT)),

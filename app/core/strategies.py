@@ -7,13 +7,47 @@ from app.services.input import InputService
 from app.services.vision import VisionService
 from app.config import ASPECT_16_9, Config
 from app.utils.logger import setup_logger
-from app.utils.profile_settings_store import EARTHQUAKE_METHOD_CURVE, EARTHQUAKE_METHOD_RANDOM
 logger = setup_logger('Strategies')
-_EARTHQUAKE_REGION_ARC_SAMPLES = 49
-_EARTHQUAKE_RANDOM_LINE_FROM_BOTTOM = (4, 10)
 _EDRAG_COUNT = 12
-_EDRAG_DELAY = 0.2
+_EDRAG_DELAY = 0.2  # Builder Base fallback deploy (bot.py)
+# Single drops (Edrags, Barch, earthquakes) go down at a steady pace. Capturing the
+# screen to look for the event's reward overlay costs 30-40 ms, so it is done every
+# _REWARD_CHECK_EVERY seconds, not before every tap.
+_TAP_EVERY = 0.07
+_EDRAG_TAP_EVERY = 0.1
+_SELECT_PAUSE = 0.12  # after a card is selected
+_REWARD_CHECK_EVERY = 0.25
+_CARD_SETTLE = 0.12  # after the last tap, before looking at the card
+_CARD_EMPTY_SATURATION = 0.5  # an empty card turns grey: below this share of its first colour
+# Whole deployment, first troop to last ability: a new length is drawn for every attack,
+# then stretched or shortened by up to _DEPLOY_JITTER, but never more than
+# _DEPLOY_UNDER below the shortest _DEPLOY_SECONDS (4.8 to about 9.4 s in all). It is shared out among the steps
+# that are in the bar, in proportion to _STEP_WEIGHTS (about the seconds each one needs).
+_DEPLOY_SECONDS = (5.5, 7.5)
+_DEPLOY_JITTER = 0.25
+_DEPLOY_UNDER = 0.125
+_STEP_WEIGHTS = {'troops': 1.9, 'dragons': 1.4, 'quakes': 1.1}
+_HEROES_WEIGHT = (0.7, 0.35)  # fixed part, plus this much per hero
+_TAP_JITTER = 0.25  # each gap between two taps or two heroes: ±25%
+_TAP_MIN = 0.045  # never tap faster than this, even when the time is short
 _EDRAG_CORNER_MARGIN = 100
+# Barch: one click per troop along a lap of the village. A full lap takes a new
+# random number of troops every attack: with fewer than _BARCH_COUNT the last ones
+# overlap the start, with the same number the lap closes exactly, with more
+# (tighter spacing) it stops a little short.
+_BARCH_COUNT = 22
+_BARCH_LAP_TROOPS = (17, 24)
+_BARCH_SPACING_JITTER = 0.2  # each troop: ±20% of the spacing around its own slot
+_BARCH_START_TILES = 1.5  # the lap starts within this distance of a random corner
+# Strip along the village's perimeter for single drops (Barch, heroes).
+# Sideways offset in tiles, + = away from the village. With buildings up to the edge the
+# red "no deploy" line runs 0.7-1.65 tiles inside the upper sides of our diamond, but only
+# 0.35-0.7 inside the lower ones (measured at 16:9).
+_EDGE_SIDE_TILES = {'upper': (-0.5, 0.3), 'lower': (-0.1, 0.8)}
+# Clickable part of the perimeter (fractions of the frame height). The bottom corner is
+# under the troop bar, and on its left the "Boost Heroes" button sits higher up.
+_EDGE_TOP_Y_FRAC = 0.03
+_EDGE_BOTTOM_Y_FRAC = {'left': 0.745, 'right': 0.82}
 _DIAMOND_EDGES = (('left', 'top'), ('top', 'right'))
 _MAP_TILES = 44  # tiles along one edge of the village diamond (the left/top/right/bottom points)
 # Troop drag: instead of a straight glide corner to corner, wander between random
@@ -34,24 +68,34 @@ _DRAG_SPEED_JITTER = 0.3  # each hop between two waypoints: its own pace, ±30%
 _DRAG_CORNER_TILES = 4.0
 _DRAG_CORNER_SPEEDUP = 1.4
 _DRAG_CORNER_SPEEDUP_JITTER = 0.3
-# Heroes: random point anywhere on the diamond (corners avoided), pushed up to
-# _HERO_OUTWARD_TILES outside it, inside the safe part of the screen.
-_HERO_CORNER_MARGIN_TILES = 3.0
-_HERO_OUTWARD_TILES = 1.5
-_HERO_SAFE_Y_FRAC = (0.08, 0.76)  # above the troop bar, below the top HUD
-_HERO_SAFE_X_FRAC = (0.02, 0.98)
-_HERO_ABILITY_DELAY = (0.0, 10.0)  # seconds after each hero's own deployment
+# Earthquakes: a line along the village's left-right diagonal, from either end. Heroes come
+# right after, from that same corner. The top-bottom diagonal is not used: its corners
+# cannot be clicked, so Duke and Queen would land away from them.
+_START_CORNERS = ('left', 'right')
+_QUAKE_COUNT = 11
+_QUAKE_INSET = 8 / _MAP_TILES  # first and last spell: well inside the corners, on the buildings
+_QUAKE_SPACING_JITTER = 0.2  # ±20% of the spacing along the line...
+_QUAKE_SIDE_TILES = 0.7  # ...and up to this far off it
+_CORNER_HEROES = ('dragonduke', 'queen')  # at the start corner, in this order
+_SIDE_HEROES = ('RC', 'warden', 'king', 'prince')  # one per side of the village
+_HERO_CORNER_BOX_TILES = 3.0
+_HERO_SIDE_MARGIN_TILES = 5.0  # side heroes keep clear of the corners
+_HERO_DROP_PAUSE = 0.08  # after the card and after the drop
+_HERO_ABILITY_PAUSE = 0.4  # the hero must have landed before its card fires the ability
 
 class AttackStrategy:
     '''Base class for attack strategies.'''
     
-    def __init__(self, input_service, vision_service, config, stop_event = None, earthquake_method = EARTHQUAKE_METHOD_CURVE):
+    def __init__(self, input_service, vision_service, config, stop_event = None):
         self.input = input_service
         self.vision = vision_service
         self.config = config
         self.stop_event = stop_event
-        self.earthquake_method = earthquake_method
         self.event_handler = None
+        self._pace_weights = {}
+        self._pace_total = 0.0
+        self._pace_ends = {}  # step -> when it should be over (monotonic clock)
+        self._heroes_seen = 0
         self.CORNER_ORDER = [
             'left',
             'top',
@@ -103,92 +147,182 @@ class AttackStrategy:
         return self.config.get_point(key)
 
     
-    def _scaled_deployment_data(self):
-        return { key: self._point(key) for key in self.CORNER_ORDER }
-        key = None
-
-    
-    def deploy_heroes(self, frame):
-        frame, _ = self._reward_checkpoint(frame)
-        self._sync_frame_size(frame)
-        heroes = [
-            'queen',
-            'warden',
-            'RC',
-            'king',
-            'prince',
-            'dragonduke']
-        random.shuffle(heroes)
-        deployed_heroes = []
-        self._pending_abilities = []
+    def _plan_pace(self, frame, dragged = False):
+        '''Draw how long this deployment takes, from the cards in the bar. With ``dragged``
+        the main troops keep their own drag time, and the rest gets its share of the window.'''
         roi = self.vision.bottom_half_region(frame)
-        (ix, iy) = self.vision.find_template(frame, 'loglauncher.png', threshold = 0.7, region = roi)
-        if not ix:
-            (ix, iy) = self.vision.find_template(frame, 'siegebarracks.png', threshold = 0.7, region = roi)
-        if ix:
-            deploy_point = self._random_hero_point(frame)
-            self.input.click(ix, iy, pause = 0.2, rand = False)
-            self.input.click(pause = 0.2, *deploy_point)
-        for hero in heroes:
-            fresh, interrupted = self._reward_checkpoint()
-            if fresh is not None:
-                frame = fresh
-                roi = self.vision.bottom_half_region(frame)
-            if interrupted:
-                deployed_heroes = self._relocate_abilities(deployed_heroes, frame)
-                self._pending_abilities = self._relocate_pending(self._pending_abilities, frame)
-            (bx, by) = self.vision.find_template(frame, f'''{hero}.png''', threshold = 0.7, region = roi)
+        weights = dict(_STEP_WEIGHTS)
+        for (step, card) in (('dragons', 'goldendrag.png'), ('quakes', 'earthquake.png')):
+            if not self.vision.find_template(frame, card, region = roi)[0]:
+                del weights[step]
+        self._heroes_seen = sum(1 for hero in _CORNER_HEROES + _SIDE_HEROES
+                                if self.vision.find_template(frame, f'''{hero}.png''', threshold = 0.7, region = roi)[0])
+        if self._heroes_seen:
+            weights['heroes'] = _HEROES_WEIGHT[0] + _HEROES_WEIGHT[1] * self._heroes_seen
+        total = 0.0
+        while total < _DEPLOY_SECONDS[0] * (1 - _DEPLOY_UNDER):  # too short: draw again
+            total = random.uniform(*_DEPLOY_SECONDS) * random.uniform(1 - _DEPLOY_JITTER, 1 + _DEPLOY_JITTER)
+        if dragged:
+            whole = sum(weights.values())
+            total *= (whole - weights.pop('troops')) / whole
+        self._pace_weights = weights
+        self._pace_total = total
+        self._pace_ends = {}
+
+    def _start_pace(self):
+        '''Start the clock of the planned deployment.'''
+        at = time.monotonic()
+        whole = sum(self._pace_weights.values())
+        for (step, weight) in self._pace_weights.items():
+            at += self._pace_total * weight / whole
+            self._pace_ends[step] = at
+        logger.info('Deployment window: %.1f s%s', self._pace_total, '' if 'troops' in self._pace_weights else ' after the troops')
+        return time.monotonic()
+
+    def _finish_attack(self, ev):
+        '''After the main troops, in every strategy: Super Dragons, the earthquakes along
+        the diagonal, then the heroes, starting from the corner of the first earthquake.'''
+        for step in ('dragons', 'spells', 'heroes'):
+            frame = self.input.window_service.screenshot()
+            if frame is None or (ev and ev.is_set()):
+                return
+            self._sync_frame_size(frame)
+            if step == 'dragons':
+                self.deploy_golden_drags_if_present(frame, ev)
+                corner = random.choice(_START_CORNERS)
+                logger.info('Earthquakes and heroes start from the %s corner', corner)
+            elif step == 'spells':
+                self.deploy_spells(frame, corner)
+            else:
+                self.deploy_heroes(frame, corner)
+
+    def _nap(self, seconds):
+        '''Wait that a Stop cuts short.'''
+        if self.stop_event is None:
+            time.sleep(max(0.0, seconds))
+        elif self.stop_event.wait(max(0.0, seconds)):
+            raise InterruptedError('Bot stopped by user')
+
+    def _card_color(self, frame, x, y):
+        '''Mean saturation of the middle of a card: it collapses when the card is used up.'''
+        r = max(6, round(frame.shape[0] * 0.02))
+        patch = frame[max(0, y - r):y + r, max(0, x - r):x + r]
+        return float(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)[:, :, 1].mean()) if patch.size else 0.0
+
+    def _tap_all(self, frame, card, xy, points, every, end = None):
+        '''Select ``card`` (at ``xy``) and tap every point at a steady pace. If the card still
+        has its colour at the end, some taps were not taken: one more round. Taps past the
+        last troop or spell do nothing. With ``end`` the pace is the one that is over by then.'''
+        if end is not None and points:
+            spare = end - time.monotonic() - _SELECT_PAUSE - _CARD_SETTLE
+            every = max(_TAP_MIN, spare / len(points))
+        color = self._card_color(frame, *xy)
+        self.input.click_at(*xy)
+        self._nap(_SELECT_PAUSE)
+        self._tap_round(card, points, every)
+        self._nap(_CARD_SETTLE)
+        (fresh, _) = self._reward_checkpoint(selected = card)
+        if fresh is None:
+            return
+        left = self._card_color(fresh, *xy)
+        # (Without an event handler the checkpoint takes no new capture: nothing to compare.)
+        if self.event_handler is not None and color > 0 and left >= _CARD_EMPTY_SATURATION * color:
+            logger.info('%s: card not empty after %d taps (colour %.0f -> %.0f), one more round', card, len(points), color, left)
+            self._tap_round(card, points, every)
+
+    def _tap_round(self, card, points, every):
+        queue = list(points)
+        unchecked = []  # tapped since the last look at the screen
+        due = time.monotonic()
+        next_check = due + _REWARD_CHECK_EVERY
+        while queue:
+            if time.monotonic() >= next_check:
+                fresh, handled = self._reward_checkpoint(selected = card)
+                if handled:
+                    if fresh is None:
+                        return
+                    # The overlay may have swallowed the latest taps: do them again at the end.
+                    queue += unchecked
+                    due = time.monotonic()
+                unchecked = []
+                next_check = time.monotonic() + _REWARD_CHECK_EVERY
+            point = queue.pop(0)
+            self.input.click_at(*point)
+            unchecked.append(point)
+            due += every * random.uniform(1 - _TAP_JITTER, 1 + _TAP_JITTER)  # paced on the clock: a look at the screen does not slow the taps
+            self._nap(max(every / 2, due - time.monotonic()))
+
+    def deploy_heroes(self, frame, corner):
+        '''Dragon Duke and Queen together at ``corner``, then every other hero on a side of
+        its own, one right after the other. Each ability fires _HERO_ABILITY_PAUSE after its
+        own hero, without holding up the next one. Missing heroes are skipped. In a planned
+        deployment the drops are spread so that the last ability closes the window.'''
+        end = self._pace_ends.get('heroes')
+        left = self._heroes_seen
+        self._sync_frame_size(frame)
+        corner_spots = iter(self._corner_spots(frame, corner, len(_CORNER_HEROES)))
+        side_spots = iter(self._side_spots(frame))
+        pending = []  # (due time, card x, card y, live portrait)
+        for hero in _CORNER_HEROES + tuple(random.sample(_SIDE_HEROES, len(_SIDE_HEROES))):
+            (frame, pending) = self._fire_abilities(frame, pending)
+            (bx, by) = self.vision.find_template(frame, f'''{hero}.png''', threshold = 0.7, region = self.vision.bottom_half_region(frame))
             if not bx:
                 continue
-            deploy_point = self._random_hero_point(frame)
-            self.input.click(bx, by, pause = 0.2, rand = False)
-            self.input.click(pause = 0.2, *deploy_point)
+            if end is not None and left > 0:
+                gap = (end - _HERO_ABILITY_PAUSE - _HERO_DROP_PAUSE - time.monotonic()) / left
+                if left > 1:
+                    gap *= random.uniform(1 - _TAP_JITTER, 1 + _TAP_JITTER)
+                left -= 1
+                if gap > 0.1:
+                    (frame, pending) = self._wait_firing(frame, pending, time.monotonic() + gap - 0.05)
+                    (bx, by) = self.vision.find_template(frame, f'''{hero}.png''', threshold = 0.7, region = self.vision.bottom_half_region(frame))
+                    if not bx:
+                        continue
+            (px, py) = next(corner_spots if hero in _CORNER_HEROES else side_spots)
+            self.input.click_at(bx, by)
+            self._nap(_HERO_DROP_PAUSE)
+            self.input.click_at(px, py)
+            due = time.monotonic() + _HERO_ABILITY_PAUSE
+            logger.info('Hero %s dropped at %d,%d', hero, px, py)
+            self._nap(_HERO_DROP_PAUSE)
             # Remember the live, deployed appearance only for relocation after
-            # a reward shifts the bar. Normal ability clicks retain main's slots.
+            # a reward shifts the bar. Normal ability clicks keep the same slot.
             live = self.input.window_service.screenshot() if self.event_handler else frame
             radius = max(8, round(frame.shape[0]*.025))
             tile = None
             if live is not None and bx >= radius and by >= radius:
                 tile = live[by-radius:by+radius, bx-radius:bx+radius].copy()
-            deployed_heroes.append((bx, by, tile))
-            # Each ability fires on its own clock: 0-10 s after THIS hero landed.
-            due = time.monotonic() + random.uniform(*_HERO_ABILITY_DELAY)
-            self._pending_abilities.append((due, bx, by, tile))
-
-    def activate_hero_abilities(self):
-        '''Fire the abilities scheduled by :meth:`deploy_heroes` when each one is due
-        (spells go down meanwhile — call this after them). Same event-overlay
-        handling as before: a reward that shifts the bar relocates the portraits.'''
-        pending = sorted(getattr(self, '_pending_abilities', []), key = (lambda p: p[0]))
-        self._pending_abilities = []
+            pending.append((due, bx, by, tile))
         while pending:
-            wait = pending[0][0] - time.monotonic()
-            if wait > 0:
-                # Short naps so a stop or an event overlay is noticed while waiting.
-                if self.stop_event:
-                    if self.stop_event.wait(min(wait, 0.5)):
-                        return
-                else:
-                    time.sleep(min(wait, 0.5))
-                continue
-            fresh, interrupted = self._reward_checkpoint()
-            if interrupted:
-                pending = self._relocate_pending(pending, fresh)
-                if not pending:
-                    break
-                continue  # positions changed: re-check what is due
-            (_due, hx, hy, _tile) = pending.pop(0)
-            self.input.click(hx, hy, pause = 0.2)
-            logger.info('Hero ability clicked at %d,%d', hx, hy)
+            self._nap(pending[0][0] - time.monotonic())
+            (frame, pending) = self._fire_abilities(frame, pending)
 
-    def _relocate_pending(self, pending, frame):
-        '''Relocate scheduled abilities one by one so each keeps its own due time.'''
-        out = []
-        for (due, x, y, tile) in pending:
-            moved = self._relocate_abilities([(x, y, tile)], frame)
-            if moved:
-                out.append((due,) + moved[0])
-        return out
+    def _wait_firing(self, frame, pending, until):
+        '''Wait until ``until``, firing on time the abilities due before it. Ends with a look
+        for the reward overlay.'''
+        while pending and pending[0][0] < until:
+            self._nap(pending[0][0] - time.monotonic())
+            (frame, pending) = self._fire_abilities(frame, pending)
+        self._nap(until - time.monotonic())
+        return self._fire_abilities(frame, pending)
+
+    def _fire_abilities(self, frame, pending):
+        '''Click the abilities that are due, after a look for the reward overlay. Returns the
+        latest frame and the abilities still waiting.'''
+        fresh, interrupted = self._reward_checkpoint()
+        if fresh is not None:
+            frame = fresh
+        if interrupted:
+            moved = []
+            for (due, *hero) in pending:
+                moved += [(due, *spot) for spot in self._relocate_abilities([hero], frame)]
+            pending = moved
+        while pending and pending[0][0] <= time.monotonic():
+            (_due, hx, hy, _tile) = pending.pop(0)
+            self.input.click_at(hx, hy)
+            logger.info('Hero ability clicked at %d,%d', hx, hy)
+            self._nap(_HERO_DROP_PAUSE)
+        return frame, pending
 
     def _relocate_abilities(self, heroes, frame):
         """Match cached live portraits only when an event actually moved slots."""
@@ -209,14 +343,6 @@ class AttackStrategy:
         return relocated
 
     
-    def _hero_corner_xy(self, corner):
-        '''Corner used when building hero deploy lines; on ``16_9``, ``top`` is nudge-scaled.'''
-        (px, py) = self.config.get_point(corner)
-        if self.config.aspect_key == ASPECT_16_9 and corner == 'top':
-            py -= self.config.scale_scalar(70)
-        return (int(px), int(py))
-
-    
     @staticmethod
     def _quantize_deploy_to_frame(px, py, fw, fh):
         '''Clamp to ``[0, fw-1]`` x ``[0, fh-1]``, round to nearest pixels.'''
@@ -225,184 +351,6 @@ class AttackStrategy:
         cx = max(0, min(float(fw - 1), float(px)))
         cy = max(0, min(float(fh - 1), float(py)))
         return (int(round(cx)), int(round(cy)))
-
-    
-    def _get_hero_deploy_point(self, frame = None):
-        c_name = random.choice([
-            'top',
-            'right',
-            'left'])
-        (c1x, c1y) = self._hero_corner_xy(c_name)
-        if c_name in ('left', 'right'):
-            (c2x, c2y) = self._hero_corner_xy('top')
-        else:
-            corner = random.choice([
-                'left',
-                'right'])
-            (c2x, c2y) = self._hero_corner_xy(corner)
-        t = random.uniform(0, 1)
-        xf = c1x + (c2x - c1x) * t
-        yf = c1y + (c2y - c1y) * t
-        if frame is not None and getattr(frame, 'size', 0):  # [recovered: decompiler dropped the `not`]
-            (fh, fw) = frame.shape[:2]
-            return self._quantize_deploy_to_frame(xf, yf, fw, fh)
-        return (int(round(xf)), int(round(yf)))
-
-    
-    @staticmethod
-    def _earthquake_anchor_triplet(data, offset):
-        '''Left / top / right drop anchors (same nudge as legacy earthquake logic).'''
-        (lx, ly) = data['left']
-        lx += int(offset * 1.3)
-        (tx, ty) = data['top']
-        ty += int(offset)
-        (rx, ry) = data['right']
-        rx -= int(offset * 1.3)
-        return ((float(lx), float(ly)), (float(tx), float(ty)), (float(rx), float(ry)))
-
-    
-    @staticmethod
-    def _sample_arc_through_three(ltr, n):
-        '''
-``n`` points along a circular arc from L to R that passes through T.
-If L,T,R are collinear, uses a quadratic Bezier with control point chosen so t=0.5 hits T.
-'''
-        (L, T, R) = ltr
-        (ax, ay) = L
-        (bx, by) = T
-        (cx, cy) = R
-        d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
-        if n < 2:
-            return [
-                (int(round(L[0])), int(round(L[1])))]
-        if abs(d) < 1e-06:
-            p1x = 2 * bx - 0.5 * ax - 0.5 * cx
-            p1y = 2 * by - 0.5 * ay - 0.5 * cy
-            out = []
-            for i in range(n):
-                t = i / (n - 1)
-                u = 1 - t
-                x = u * u * ax + 2 * u * t * p1x + t * t * cx
-                y = u * u * ay + 2 * u * t * p1y + t * t * cy
-                out.append((int(round(x)), int(round(y))))
-            return out
-        a2 = ax * ax + ay * ay
-        b2 = bx * bx + by * by
-        c2 = cx * cx + cy * cy
-        ox = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d
-        oy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d
-        r = math.hypot(ax - ox, ay - oy)
-        
-        def ang(p):
-            return math.atan2(p[1] - oy, p[0] - ox)
-
-        phi_r = ang(R)
-        phi_t = ang(T)
-        phi_l = ang(L)
-        two_pi = 2 * math.pi
-        ccw_span = (phi_r - phi_l) % two_pi
-        t_ccw = (phi_t - phi_l) % two_pi
-        if t_ccw <= ccw_span:
-            sweep = ccw_span
-        else:
-            sweep = ccw_span - two_pi
-        out = []
-        for i in range(n):
-            t = i / (n - 1)
-            phi = phi_l + t * sweep
-            x = ox + r * math.cos(phi)
-            y = oy + r * math.sin(phi)
-            out.append((int(round(x)), int(round(y))))
-        return out
-
-    
-    @staticmethod
-    def _earthquake_horizontal_y(frame_h, from_bottom_num, from_bottom_den):
-        '''Row ``y`` for a line ``from_bottom_num/from_bottom_den`` of the way from bottom to top.'''
-        if frame_h <= 0:
-            return 0
-        h = frame_h
-        f = from_bottom_num / float(from_bottom_den)
-        return int(round((h - 1) * (1 - f)))
-
-    
-    @staticmethod
-    def _earthquake_fill_polygon(arc_pts, y_line):
-        '''Closed polygon: arc polyline (left→right) then segment along ``y=y_line`` back to start.'''
-        if len(arc_pts) < 2:
-            return list(arc_pts)
-        (x0, y0) = arc_pts[0]
-        (x1, y1) = arc_pts[-1]
-        return list(arc_pts) + [
-            (x1, y_line),
-            (x0, y_line)]
-
-    
-    @staticmethod
-    def _polygon_double_area(poly):
-        if len(poly) < 3:
-            return 0
-        a = 0
-        n = len(poly)
-        for i in range(n):
-            (x1, y1) = poly[i]
-            (x2, y2) = poly[(i + 1) % n]
-            a += x1 * y2 - x2 * y1
-        return a
-
-    
-    @staticmethod
-    def _point_in_polygon(px, py, poly):
-        '''Even-odd ray test; ``poly`` closed implicitly (last vertex → first not repeated).'''
-        n = len(poly)
-        if n < 3:
-            return False
-        inside = False
-        j = n - 1
-        for i in range(n):
-            (ix, iy) = poly[i]
-            (jx, jy) = poly[j]
-            if (iy > py) != (jy > py):
-                x_at = (jx - ix) * (py - iy) / (jy - iy) + ix
-                if px < x_at:
-                    inside = not inside
-            j = i
-        return inside
-
-    
-    @staticmethod
-    def _random_points_in_polygon(poly, frame_w, frame_h, n_points):
-        xs = [ p[0] for p in poly ]
-        ys = [ p[1] for p in poly ]
-        min_x = max(0, min(xs))
-        max_x = min(frame_w - 1, max(xs))
-        min_y = max(0, min(ys))
-        max_y = min(frame_h - 1, max(ys))
-        out = []
-        if max_x < min_x or max_y < min_y:
-            return out
-        for _ in range(n_points):
-            for _try in range(1000):
-                rx = random.randint(min_x, max_x)
-                ry = random.randint(min_y, max_y)
-                if not AttackStrategy._point_in_polygon(rx, ry, poly):
-                    continue
-                out.append((rx, ry))
-                break  # [recovered: decompiler dropped this break — every in-polygon sample was appended]
-            else:
-                (ax, ay) = poly[max(1, len(poly) // 4)]
-                out.append((max(0, min(frame_w - 1, ax)), max(0, min(frame_h - 1, ay))))
-        return out
-
-    
-    def _earthquake_curve_points_with_jitter(self, ltr):
-        points = self._sample_arc_through_three(ltr, 11)
-        if random.choice((True, False)):
-            points.reverse()
-        jitter_px = 100
-        return [ (cx + random.randint(-jitter_px, jitter_px), cy + random.randint(-jitter_px, jitter_px)) for cx, cy in points ]
-        cy = None
-        cx = None
 
     
     # ---- humanized geometry ----
@@ -483,32 +431,6 @@ If L,T,R are collinear, uses a quadratic Bezier with control point chosen so t=0
         return tuple(0.5 * (2 * p1[i] + (p2[i] - p0[i]) * t + (2 * p0[i] - 5 * p1[i] + 4 * p2[i] - p3[i]) * t2
                             + (3 * p1[i] - p0[i] - 3 * p2[i] + p3[i]) * t3) for i in range(2))
 
-    def _random_hero_point(self, frame):
-        '''Anywhere on the diamond's perimeter (not near a corner), pushed 0-1.5 tiles
-        outward, inside the safe screen area; falls back to the old edge pick.'''
-        (fh, fw) = frame.shape[:2]
-        tile = self._tile_px()
-        edges = [(self.CORNER_ORDER[i], self.CORNER_ORDER[(i + 1) % 4]) for i in range(4)]
-        (cx, cy) = self._diamond_center()
-        for _ in range(25):
-            (c1, c2) = random.choice(edges)
-            (x1, y1) = self._point(c1)
-            (x2, y2) = self._point(c2)
-            length = math.hypot(x2 - x1, y2 - y1)
-            margin = _HERO_CORNER_MARGIN_TILES * tile
-            if length <= 2 * margin:
-                continue
-            t = random.uniform(margin / length, 1 - margin / length)
-            (px, py) = (x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)
-            (vx, vy) = (px - cx, py - cy)
-            norm = math.hypot(vx, vy) or 1.0
-            push = random.uniform(0, _HERO_OUTWARD_TILES) * tile
-            (px, py) = (px + vx / norm * push, py + vy / norm * push)
-            if (fw * _HERO_SAFE_X_FRAC[0] <= px <= fw * _HERO_SAFE_X_FRAC[1]
-                    and fh * _HERO_SAFE_Y_FRAC[0] <= py <= fh * _HERO_SAFE_Y_FRAC[1]):
-                return self._quantize_deploy_to_frame(px, py, fw, fh)
-        return self._get_hero_deploy_point(frame)
-
     def _random_diamond_perimeter_point(self, frame):
         (c1, c2) = random.choice(_DIAMOND_EDGES)
         (x1, y1) = self._point(c1)
@@ -526,6 +448,116 @@ If L,T,R are collinear, uses a quadratic Bezier with control point chosen so t=0
         return self._quantize_deploy_to_frame(xf, yf, fw, fh)
 
     
+    def _visible_lap(self, frame):
+        '''The diamond's perimeter, clockwise from the left corner, without the parts
+        that cannot be clicked. Returns ``(pieces, corner distances)``: each piece is
+        ``(start, end, length)`` and the hidden parts take no distance, so a lap of
+        evenly spaced points jumps straight over them.'''
+        fh = frame.shape[0]
+        top = fh * _EDGE_TOP_Y_FRAC
+        pieces = []
+        corners = []
+        total = 0.0
+        for i, name in enumerate(self.CORNER_ORDER):
+            corners.append(total)
+            nxt = self.CORNER_ORDER[(i + 1) % 4]
+            (a, b) = (self._point(name), self._point(nxt))
+            bottom = fh * _EDGE_BOTTOM_Y_FRAC['left' if 'left' in (name, nxt) else 'right']
+            dy = b[1] - a[1]
+            if dy == 0:
+                (t0, t1) = (0.0, 1.0) if top <= a[1] <= bottom else (0.0, 0.0)
+            else:
+                (t0, t1) = sorted(((top - a[1]) / dy, (bottom - a[1]) / dy))
+                (t0, t1) = (max(0.0, t0), min(1.0, t1))
+            if t1 <= t0:
+                continue
+            (p, q) = [(a[0] + (b[0] - a[0]) * t, a[1] + dy * t) for t in (t0, t1)]
+            length = math.hypot(q[0] - p[0], q[1] - p[1])
+            pieces.append((p, q, length))
+            total += length
+        return (pieces, corners)
+
+    def _strip_point(self, frame, pieces, d):
+        '''Clickable point at distance ``d`` along the visible lap (it wraps around), at a
+        random sideways offset inside the strip where troops can be dropped.'''
+        (cx, cy) = self._diamond_center()
+        (fh, fw) = frame.shape[:2]
+        d %= sum(length for (_p, _q, length) in pieces)
+        for (p, q, length) in pieces:
+            if d <= length:
+                break
+            d -= length
+        t = min(1.0, d / length)
+        (ux, uy) = ((q[0] - p[0]) / length, (q[1] - p[1]) / length)
+        (nx, ny) = (uy, -ux)
+        if nx * (p[0] - cx) + ny * (p[1] - cy) < 0:
+            (nx, ny) = (-nx, -ny)  # normal points away from the village
+        half = 'upper' if min(p[1], q[1]) < self._point('left')[1] - 1 else 'lower'
+        side = random.uniform(*_EDGE_SIDE_TILES[half]) * self._tile_px()
+        (x, y) = (p[0] + (q[0] - p[0]) * t + nx * side, p[1] + (q[1] - p[1]) * t + ny * side)
+        # The sideways offset must not push a click onto the bar or a button.
+        bottom = fh * _EDGE_BOTTOM_Y_FRAC['left' if x < cx else 'right']
+        y = max(fh * _EDGE_TOP_Y_FRAC, min(bottom, y))
+        return self._quantize_deploy_to_frame(x, y, fw, fh)
+
+    def _corner_spots(self, frame, corner, count):
+        '''``count`` random spots in a small box at the left or right corner of the village.'''
+        (pieces, corners) = self._visible_lap(frame)
+        d = corners[self.CORNER_ORDER.index(corner)]
+        box = _HERO_CORNER_BOX_TILES * self._tile_px()
+        return [self._strip_point(frame, pieces, d + random.uniform(-box, box)) for _ in range(count)]
+
+    def _side_spots(self, frame):
+        '''One random spot per side of the village, away from the corners, in random order.'''
+        out = []
+        start = 0.0
+        pieces = self._visible_lap(frame)[0]
+        for (_p, _q, length) in pieces:
+            margin = min(_HERO_SIDE_MARGIN_TILES * self._tile_px(), length / 4)
+            out.append(self._strip_point(frame, pieces, start + random.uniform(margin, length - margin)))
+            start += length
+        random.shuffle(out)
+        return out
+
+    def _quake_points(self, frame, corner):
+        '''Evenly spaced points, slightly off line, along the village's diagonal from
+        ``corner`` (left or right) to the opposite one.'''
+        (fh, fw) = frame.shape[:2]
+        (ax, ay) = self._point(corner)
+        (bx, by) = self._point('right' if corner == 'left' else 'left')
+        (dx, dy) = (bx - ax, by - ay)
+        (t0, t1) = (_QUAKE_INSET, 1 - _QUAKE_INSET)
+        length = math.hypot(dx, dy)
+        # Room for the jitter at both ends: the first and the last vary as much as the others,
+        # never past the inset.
+        step = (t1 - t0) / (_QUAKE_COUNT - 1 + 2 * _QUAKE_SPACING_JITTER)
+        out = []
+        for i in range(_QUAKE_COUNT):
+            t = t0 + (i + random.uniform(0, 2 * _QUAKE_SPACING_JITTER)) * step
+            side = random.uniform(-_QUAKE_SIDE_TILES, _QUAKE_SIDE_TILES) * self._tile_px() / length
+            out.append(self._quantize_deploy_to_frame(ax + dx * t - dy * side, ay + dy * t + dx * side, fw, fh))
+        return out
+
+    def _lap_points(self, frame, count, lap_troops):
+        '''``count`` points around the village, ``lap_troops`` of them to a full lap,
+        from a random corner in a random direction. Past a full lap the points
+        overlap the first ones (never pixel for pixel: each has its own jitter).'''
+        (pieces, corners) = self._visible_lap(frame)
+        total = sum(length for (_p, _q, length) in pieces)
+        if total <= 0:
+            return []
+        tile = self._tile_px()
+        spacing = total / lap_troops
+        direction = random.choice((1, -1))
+        start = random.choice(corners) + random.uniform(-_BARCH_START_TILES, _BARCH_START_TILES) * tile
+        out = []
+        for i in range(count):
+            jitter = random.uniform(-_BARCH_SPACING_JITTER, _BARCH_SPACING_JITTER)
+            d = start + direction * (i + jitter) * spacing
+            out.append(self._strip_point(frame, pieces, d))
+        return out
+
+
     @staticmethod
     def _point_on_polyline_at_distance(vertices, distance):
         '''Point ``distance`` pixels along a polyline from the first vertex.'''
@@ -595,83 +627,43 @@ slot nearest the top vertex is left empty (virtual troop at the apex).
         i = None
 
     
-    def _deploy_diamond_perimeter_troop(self, frame, template_name, stop_event = None, *, count = _EDRAG_COUNT, delay = _EDRAG_DELAY):
-        '''Select troop in the bottom bar and click ``count`` points on the diamond perimeter.'''
-        ev = stop_event or self.stop_event
+    def _deploy_diamond_perimeter_troop(self, frame, template_name, stop_event = None, *, count = _EDRAG_COUNT, every = _EDRAG_TAP_EVERY, points = None, step = 'troops'):
+        '''Select troop in the bottom bar and tap ``count`` random points on the diamond
+        perimeter, or exactly ``points`` when given.'''
         frame, _ = self._reward_checkpoint(frame)
         roi = self.vision.bottom_half_region(frame)
         (tx, ty) = self.vision.find_template(frame, template_name, region = roi)
         if tx is None:
             return False
-        self.input.click(tx, ty, pause = 0.3, rand = False)
-        if ev and ev.wait(0.2):
-            return True
-        for _ in range(count):
-            if ev and ev.is_set():
-                range(count)
-                return True
-            fresh, handled = self._reward_checkpoint(selected=template_name)
-            if handled and fresh is None:
-                break
-            if fresh is not None:
-                frame = fresh
-            (px, py) = self._random_diamond_perimeter_point(frame)
-            self.input.click(px, py, pause = delay, rand = False)
+        if points is None:
+            points = [self._random_diamond_perimeter_point(frame) for _ in range(count)]
+        self._tap_all(frame, template_name, (tx, ty), points, every, self._pace_ends.get(step))
         return True
 
     
     def deploy_golden_drags_if_present(self, frame, stop_event = None):
         '''Optional Super Dragon deploy after main troops, before heroes.'''
         ev = stop_event or self.stop_event
-        if self._deploy_diamond_perimeter_troop(frame, 'goldendrag.png', ev):
+        if self._deploy_diamond_perimeter_troop(frame, 'goldendrag.png', ev, step = 'dragons'):
             logger.info('Deployed golden dragons')
         return bool(ev and ev.is_set())
 
     
-    def deploy_spells(self, frame):
+    def deploy_spells(self, frame, corner):
+        '''Earthquakes along the diagonal that starts at ``corner``.'''
         frame, _ = self._reward_checkpoint(frame)
         self._sync_frame_size(frame)
         roi = self.vision.bottom_half_region(frame)
         (bx, by) = self.vision.find_template(frame, 'earthquake.png', region = roi)
-        if bx:  # [recovered: decompiler turned `if` into `while`, causing endless earthquake spam after spells ran out]
-            self.input.click(bx, by, pause = 0.2)
-            offset = int(self.config.get_scaled('earthquake', 400))
-            ltr = self._earthquake_anchor_triplet(self._scaled_deployment_data(), offset)
-            (fh, fw) = frame.shape[:2]
-            (num, den) = _EARTHQUAKE_RANDOM_LINE_FROM_BOTTOM
-            y_line = self._earthquake_horizontal_y(fh, num, den)
-            if self.earthquake_method == EARTHQUAKE_METHOD_RANDOM:
-                arc_dense = self._sample_arc_through_three(ltr, _EARTHQUAKE_REGION_ARC_SAMPLES)
-                if random.choice((True, False)):
-                    arc_dense = arc_dense[::-1]
-                poly = self._earthquake_fill_polygon(arc_dense, y_line)
-                if abs(self._polygon_double_area(poly)) < 2:
-                    logger.warning('Earthquake random region degenerate; using curve placement with jitter.')
-                    points = self._earthquake_curve_points_with_jitter(ltr)
-                else:
-                    points = self._random_points_in_polygon(poly, fw, fh, 11)
-            else:
-                points = self._earthquake_curve_points_with_jitter(ltr)
-            for cx, cy in points:
-                fresh, handled = self._reward_checkpoint(selected='earthquake.png')
-                if handled and fresh is None:
-                    break
-                jx = max(0, min(fw - 1, cx))
-                jy = max(0, min(fh - 1, cy))
-                self.input.click_at(jx, jy, rand = False)
-                delay = random.uniform(0.1, 0.3)
-                if self.stop_event:
-                    self.stop_event.wait(delay)
-                else:  # [recovered: decompiler dropped the else — both waits ran, doubling every spell delay]
-                    time.sleep(delay)
-        return None
+        if bx:
+            self._tap_all(frame, 'earthquake.png', (bx, by), self._quake_points(frame, corner), _TAP_EVERY, self._pace_ends.get('quakes'))
 
 
 
 class TroopSpamStrategy(AttackStrategy):
     
-    def __init__(self, input_service, vision_service, config, stop_event, troop_name, duration, status_callback = None, earthquake_method = EARTHQUAKE_METHOD_CURVE):
-        super().__init__(input_service, vision_service, config, stop_event, earthquake_method = earthquake_method)
+    def __init__(self, input_service, vision_service, config, stop_event, troop_name, duration, status_callback = None):
+        super().__init__(input_service, vision_service, config, stop_event)
         self.troop_name = troop_name
         self.duration = duration
         self.status_callback = status_callback
@@ -690,8 +682,9 @@ class TroopSpamStrategy(AttackStrategy):
             if self.status_callback:
                 self.status_callback(msg)
             return False
-        self.input.click(tx, ty, pause = 0.3, rand = False)
-        if ev and ev.wait(0.2):
+        self._plan_pace(frame, dragged = True)
+        self.input.click_at(tx, ty)
+        if ev and ev.wait(_SELECT_PAUSE):
             return True
         corners = [
             'top',
@@ -746,19 +739,9 @@ class TroopSpamStrategy(AttackStrategy):
             self.input.mouse_up(curr_x, curr_y)
             if ev and ev.is_set():
                 return True
-            frame = self.input.window_service.screenshot()
-            if not frame is None:
-                self._sync_frame_size(frame)
-                if self.deploy_golden_drags_if_present(frame, ev):
-                    return True
-                self.deploy_heroes(frame)
-                if ev and ev.is_set():
-                    return True
-                frame = self.input.window_service.screenshot()
-                if not frame is None:
-                    self._sync_frame_size(frame)
-                    self.deploy_spells(frame)
-                self.activate_hero_abilities()
+            started = self._start_pace()
+            self._finish_attack(ev)
+            logger.info('Deployment after the troops took %.1f s', time.monotonic() - started)
             return True
         finally:
             self.input.mouse_up(curr_x, curr_y)
@@ -767,37 +750,42 @@ class TroopSpamStrategy(AttackStrategy):
 
 
 class EdragStrategy(AttackStrategy):
+    troop_name = 'edrag'
     
-    def __init__(self, input_service, vision_service, config, stop_event, status_callback = None, earthquake_method = EARTHQUAKE_METHOD_CURVE):
-        super().__init__(input_service, vision_service, config, stop_event, earthquake_method = earthquake_method)
+    def __init__(self, input_service, vision_service, config, stop_event, status_callback = None):
+        super().__init__(input_service, vision_service, config, stop_event)
         self.status_callback = status_callback
 
     
+    def _deploy_troops(self, frame, ev):
+        '''Put the main troops down; False when their card is not in the bar.'''
+        return self._deploy_diamond_perimeter_troop(frame, f'''{self.troop_name}.png''', ev)
+
+
     def execute(self, frame, stop_event = None):
         ev = stop_event or self.stop_event
         self._sync_frame_size(frame)
-        logger.info('Executing edrag strategy')
-        if not self._deploy_diamond_perimeter_troop(frame, 'edrag.png', ev):
-            msg = 'Troop edrag not found!'
+        logger.info(f'''Executing {self.troop_name} strategy''')
+        self._plan_pace(frame)
+        started = self._start_pace()
+        if not self._deploy_troops(frame, ev):
+            msg = f'''Troop {self.troop_name} not found!'''
             logger.warning(msg)
             if self.status_callback:
                 self.status_callback(msg)
             return False
-        if ev and ev.is_set():
-            return True
-        frame = self.input.window_service.screenshot()
-        if not frame is None:
-            self._sync_frame_size(frame)
-            if self.deploy_golden_drags_if_present(frame, ev):
-                return True
-            self.deploy_heroes(frame)
-            if ev and ev.is_set():
-                return True
-            frame = self.input.window_service.screenshot()
-            if not frame is None:
-                self._sync_frame_size(frame)
-                self.deploy_spells(frame)
-            self.activate_hero_abilities()
+        self._finish_attack(ev)
+        logger.info('Deployment took %.1f s', time.monotonic() - started)
         return True
 
 
+
+class BarchStrategy(EdragStrategy):
+    '''Barbarians + Archers: one lap of the village, a troop per click.'''
+    troop_name = 'barch'
+
+    def _deploy_troops(self, frame, ev):
+        lap_troops = random.randint(*_BARCH_LAP_TROOPS)
+        points = self._lap_points(frame, _BARCH_COUNT, lap_troops)
+        logger.info('Barch: %d troops, full lap every %d', _BARCH_COUNT, lap_troops)
+        return self._deploy_diamond_perimeter_troop(frame, 'barch.png', ev, every = _TAP_EVERY, points = points)

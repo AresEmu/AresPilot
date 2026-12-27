@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Barch strategy** (Home Village): 22 Barbarian + Archer drops along a lap of the village.
+  Every attack takes a random start corner, direction and spacing; a full lap takes 17 to 24
+  troops, so some laps overlap their start, some close exactly and some stop a little short.
+
+### Changed
+- **Earthquakes and heroes**, in every Home Village strategy. After the troops, the
+  earthquakes go down along the left-right diagonal of the village, from a random end to the
+  other. Dragon Duke and Queen follow at that same corner, then the other heroes, one per side.
+  Each ability fires 0.4 s after its own hero (was 0–10 s).
+- **Faster deployment, a different length every attack.** Troops, earthquakes and heroes together
+  take a random 5.5–7.5 s, ±25% and never below 4.8 s (about 11 s before), and the gaps between
+  taps vary by ±25%. Dragged troops keep their own drag time. The screen is checked for the event's reward
+  every 0.25 s instead of before every tap.
+
+### Removed
+- **Siege machines** are no longer deployed, in any strategy.
+- **Earthquake placement setting** (Curve / Random): replaced by the diagonal.
+
 ## 1.2.2
 
 ### Fixed

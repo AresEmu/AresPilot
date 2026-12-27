@@ -5,7 +5,7 @@ import random
 import threading
 from typing import Callable, List, Optional, Tuple
 from app.config import ASPECT_16_10, ASPECT_16_9, Config
-from app.core.strategies import AttackStrategy, EdragStrategy, TroopSpamStrategy, _EDRAG_DELAY
+from app.core.strategies import AttackStrategy, BarchStrategy, EdragStrategy, TroopSpamStrategy, _EDRAG_DELAY
 from app.core.build_panel import BuildPanel, read_confirm_button, read_wall_bar_title
 from app.core.upgrade_menu import is_wall_row, parse_builder_menu
 from app.core.upgrader import AUTO_UPGRADE_MODES, LIVE_UPGRADE_MODES, MODE_OFF, UpgradeAdvisor
@@ -16,7 +16,6 @@ from app.services.window import WindowService
 from app.utils.common import get_template_path
 from app.utils.logger import setup_logger
 from app.utils.player_list_store import PlayerEntry
-from app.utils.profile_settings_store import EARTHQUAKE_METHOD_CURVE
 logger = setup_logger('BotCore')
 _HOME_VILLAGE_BUILDER_TEMPLATES = ('builder.png', 'gbuilder.png')
 _WALL_OCR_RETRY_DRAG_BASELINE: dict[str, tuple[tuple[int, int], tuple[int, int]]] = {
@@ -149,7 +148,6 @@ class Bot:
         self.vision = VisionService()
         self._battle_rewards = BattleRewards(self.window, self.input, self.stop_event)
         self.running = False
-        self._earthquake_method = EARTHQUAKE_METHOD_CURVE
         self._loot_totals = (0, 0, 0)
         self._loot_prev_resources = None
         self._loot_session_start_mono = 0
@@ -157,14 +155,13 @@ class Bot:
         self._suppress_loot_negative_error_once = False
 
     
-    def start(self, method, run_time_minutes, star_bonus = False, status_callback = None, loot_callback = None, multi_run_players = None, ranked_fill = False, upgrade_walls = False, earthquake_method = EARTHQUAKE_METHOD_CURVE, builder_base = False, loot_prioritise = 'both', wall_upgrade_threshold = 0, auto_upgrade = MODE_OFF, reserve_builders = 1, state_callback = None, upgrade_order = None, bb_wall_upgrade_threshold = 0):
+    def start(self, method, run_time_minutes, star_bonus = False, status_callback = None, loot_callback = None, multi_run_players = None, ranked_fill = False, upgrade_walls = False, builder_base = False, loot_prioritise = 'both', wall_upgrade_threshold = 0, auto_upgrade = MODE_OFF, reserve_builders = 1, state_callback = None, upgrade_order = None, bb_wall_upgrade_threshold = 0):
         '''Starts the bot loop. With ``multi_run_players``, runs a full session per enabled player.
         ``run_time_minutes <= 0`` (single Home Village runs only) means UNLIMITED — farm,
         upgrade and idle until the user stops the bot ("run until maxed").'''
         self._status_callback = status_callback
         self._loot_callback = loot_callback
         self._state_callback = state_callback
-        self._earthquake_method = earthquake_method
         if not self.window.find_window():
             raise RuntimeError('Clash of Clans window not found. Please ensure the game is open.')
         self._reset_loot_session()
@@ -184,7 +181,7 @@ class Bot:
         self._reserve_builders = max(0, int(reserve_builders or 0))
         self._upgrade_order = upgrade_order
         self._advisor = None  # one UpgradeAdvisor per session (it holds execution cooldowns)
-        logger.info(f'''Bot started. Method: {method}, Time: {'unlimited' if unlimited else f'{run_time_minutes}m'}, StarBonus: {star_bonus}, MultiRun: {mr}, RankedFill: {ranked_fill}, UpgradeWalls: {upgrade_walls}, WallThreshold: {self._wall_upgrade_threshold}, BBWallThreshold: {self._bb_wall_upgrade_threshold}, AutoUpgrade: {self._auto_upgrade_mode}, ReserveBuilders: {self._reserve_builders}, Earthquake: {earthquake_method}, BuilderBase: {builder_base}, LootPrioritise: {loot_prioritise}''')
+        logger.info(f'''Bot started. Method: {method}, Time: {'unlimited' if unlimited else f'{run_time_minutes}m'}, StarBonus: {star_bonus}, MultiRun: {mr}, RankedFill: {ranked_fill}, UpgradeWalls: {upgrade_walls}, WallThreshold: {self._wall_upgrade_threshold}, BBWallThreshold: {self._bb_wall_upgrade_threshold}, AutoUpgrade: {self._auto_upgrade_mode}, ReserveBuilders: {self._reserve_builders}, BuilderBase: {builder_base}, LootPrioritise: {loot_prioritise}''')
 
         try:
 
@@ -214,7 +211,6 @@ class Bot:
             raise
         finally:
             self.running = False
-            self._earthquake_method = EARTHQUAKE_METHOD_CURVE
             logger.info('Bot stopped.')
             # Timer end, user stop or crash alike: always report the session.
             try:
@@ -2505,16 +2501,17 @@ Okay button. Returns True when the popup was found and closed.'''
     
     def _get_strategy(self, method_id):
         cb = getattr(self, '_status_callback', None)
-        eq = getattr(self, '_earthquake_method', EARTHQUAKE_METHOD_CURVE)
         if method_id == 1:
-            return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'sneaky', 15, status_callback = cb, earthquake_method = eq)
+            return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'sneaky', 15, status_callback = cb)
         if method_id == 2:
-            return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'superminion', _SUPERMINION_DEPLOY_SECONDS, status_callback = cb, earthquake_method = eq)
+            return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'superminion', _SUPERMINION_DEPLOY_SECONDS, status_callback = cb)
         if method_id == 3:
-            return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'valkyrie', 7, status_callback = cb, earthquake_method = eq)
+            return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'valkyrie', 7, status_callback = cb)
         if method_id == 4:
-            return EdragStrategy(self.input, self.vision, self.config, self.stop_event, status_callback = cb, earthquake_method = eq)
-        return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'sneaky', 15, status_callback = cb, earthquake_method = eq)
+            return EdragStrategy(self.input, self.vision, self.config, self.stop_event, status_callback = cb)
+        if method_id == 6:  # 5 is the Builder Base's Baby Dragon
+            return BarchStrategy(self.input, self.vision, self.config, self.stop_event, status_callback = cb)
+        return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'sneaky', 15, status_callback = cb)
 
     
     def _wait_for_battle_end(self, is_sneaky):

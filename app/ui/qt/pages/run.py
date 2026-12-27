@@ -20,7 +20,8 @@ class RunPage(QWidget):
         'Valkyries',
         'Sneaky Goblins',
         'Super Minions',
-        'Edrags']
+        'Edrags',
+        'Barch']
     _VILLAGE_LABELS = [
         'Home Village',
         'Builder Base']

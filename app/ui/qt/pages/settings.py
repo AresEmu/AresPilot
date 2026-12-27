@@ -10,7 +10,7 @@ from app.services.window import DescendantInfo, WindowCandidate, WindowService
 from app.ui.qt.theme import SPACING, TOKENS
 from app.ui.qt.widgets import Card, PageTitle, SectionTitle, Separator, neutral_button, primary_button
 from app.utils.logger import setup_logger
-from app.utils.profile_settings_store import EARTHQUAKE_METHOD_OPTIONS, BB_WALL_UPGRADE_THRESHOLD_M_MAX, RESERVE_BUILDERS_MAX, WALL_UPGRADE_THRESHOLD_M_MAX, ProfileSettings, load_profile_settings, save_profile_settings
+from app.utils.profile_settings_store import BB_WALL_UPGRADE_THRESHOLD_M_MAX, RESERVE_BUILDERS_MAX, WALL_UPGRADE_THRESHOLD_M_MAX, ProfileSettings, load_profile_settings, save_profile_settings
 from app.utils.window_settings_store import clear_window_selection, load_window_selection, save_window_selection
 logger = setup_logger('SettingsPage')
 
@@ -78,20 +78,15 @@ class SettingsPage(QWidget):
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 0, 4, 0)
         layout.setSpacing(SPACING['md'])
-        layout.addWidget(self._build_earthquake_card())
+        layout.addWidget(self._build_upgrade_card())
         layout.addWidget(self._build_window_card())
         layout.addStretch()
         scroll.setWidget(content)
         outer.addWidget(scroll)
 
     
-    def _build_earthquake_card(self):
+    def _build_upgrade_card(self):
         card = Card()
-        card.card_layout.addWidget(SectionTitle('Earthquake placement'))
-        self._earthquake = QComboBox()
-        self._earthquake.addItems(list(EARTHQUAKE_METHOD_OPTIONS))
-        card.card_layout.addWidget(self._earthquake)
-        card.card_layout.addWidget(Separator())
         card.card_layout.addWidget(SectionTitle('Wall upgrade threshold'))
         wall_hint = QLabel('With "Upgrade walls" on, upgrade as soon as gold or elixir reaches this amount — before storages fill up and raids stop earning. 0 = only upgrade when storages are full.')
         wall_hint.setWordWrap(True)
@@ -160,14 +155,12 @@ class SettingsPage(QWidget):
         self._btn_save.clicked.connect(self._on_save)
         btn_row.addWidget(self._btn_save)
         self._btn_reset = neutral_button('Reset', parent = card)
-        self._btn_reset.clicked.connect(self._reload_earthquake)
+        self._btn_reset.clicked.connect(self._reload_settings)
         btn_row.addWidget(self._btn_reset)
         btn_row.addStretch()
         card.card_layout.addLayout(btn_row)
         # Save on every change: the bot reads settings.json when a run starts, and an
-        # edit left unsaved was silently dropped (showEvent reloads the file) — live
-        # repro: "Random Placement" picked, runs kept using Curve Placement.
-        self._earthquake.currentIndexChanged.connect(self._auto_save)
+        # edit left unsaved was silently dropped (showEvent reloads the file).
         self._wall_threshold.valueChanged.connect(self._auto_save)
         self._bb_wall_threshold.valueChanged.connect(self._auto_save)
         self._upgrade_order.currentIndexChanged.connect(self._auto_save)
@@ -234,17 +227,14 @@ class SettingsPage(QWidget):
     
     def showEvent(self, event):
         super().showEvent(event)
-        self._reload_earthquake()
+        self._reload_settings()
         self._refresh_windows()
 
     
-    def _reload_earthquake(self):
+    def _reload_settings(self):
         settings = load_profile_settings()
         self._loading_settings = True  # filling the widgets must not trigger auto-save
         try:
-            idx = self._earthquake.findText(settings.earthquake_method)
-            if idx >= 0:
-                self._earthquake.setCurrentIndex(idx)
             self._wall_threshold.setValue(settings.wall_upgrade_threshold_m)
             self._bb_wall_threshold.setValue(settings.bb_wall_upgrade_threshold_m)
             self._reserve_builders.setValue(settings.reserve_builders)
@@ -254,7 +244,7 @@ class SettingsPage(QWidget):
 
 
     def _on_save(self):
-        save_profile_settings(ProfileSettings(earthquake_method = self._earthquake.currentText(), wall_upgrade_threshold_m = self._wall_threshold.value(), bb_wall_upgrade_threshold_m = self._bb_wall_threshold.value(), reserve_builders = self._reserve_builders.value(), upgrade_order = 'cheapest' if self._upgrade_order.currentIndex() == 1 else 'priciest'))
+        save_profile_settings(ProfileSettings(wall_upgrade_threshold_m = self._wall_threshold.value(), bb_wall_upgrade_threshold_m = self._bb_wall_threshold.value(), reserve_builders = self._reserve_builders.value(), upgrade_order = 'cheapest' if self._upgrade_order.currentIndex() == 1 else 'priciest'))
         self._flash_status_bar('Saved')
 
     

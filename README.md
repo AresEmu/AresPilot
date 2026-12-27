@@ -34,8 +34,8 @@ adds a new interface and new features.
 
 ## Features
 
-- ⚔️ **Home Village farming**: Valkyries, Sneaky Goblins, Super Minions or Electro Dragons,
-  with heroes, siege machine and Earthquakes.
+- ⚔️ **Home Village farming**: Valkyries, Sneaky Goblins, Super Minions, Electro Dragons or
+  Barch (Barbarians + Archers), with heroes and Earthquakes.
 - 🐉 **Builder Base farming**: Baby Dragons with the Battle Machine or Flying Machine, and four
   loot modes (Gold, Both, Elixir, Trophy).
 - 🧱 **Wall upgrades** in both villages, in batches, as soon as your storages reach a threshold.
@@ -74,10 +74,11 @@ signed; choose *More info → Run anyway*.
 | Home Village · **Sneaky Goblins** | Sneaky Goblins |
 | Home Village · **Super Minions** | Super Minions |
 | Home Village · **Edrags** | 12 Electro Dragons |
+| Home Village · **Barch** | 22 Barch (the card with an Archer and two Barbarians) |
 | **Builder Base** | Baby Dragons in every camp + Battle Machine or Flying Machine |
 
-In the Home Village the bot also uses heroes, a Log Launcher or Siege Barracks, a Super Dragon
-and Earthquake spells when you bring them. Other troops and spells are not deployed.
+In the Home Village the bot also uses heroes, a Super Dragon and Earthquake spells when you
+bring them. Siege machines, other troops and other spells are not deployed.
 
 ### 4. Run
 

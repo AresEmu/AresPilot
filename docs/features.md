@@ -54,8 +54,7 @@ Everything AresPilot does, and how far each part is. The short version is in the
   "collapse" (e.g. 9,000,000 read as 6) triggers a re-read, and if it persists the previous
   value is held for one cycle instead of counting a fake loss or a fake gain. Real spends
   (walls, upgrades) are not counted as farmed loot.
-- **Varied attack patterns.** Heroes are dropped at random points of the perimeter and
-  hero abilities fire 0–10 s after each hero is deployed. Troop placement
+- **Varied attack patterns.** Troop placement
   (Valkyrie, Super Minion, Sneaky Goblin) was reworked:
   - troops follow random waypoints inside a **3.5-tile band** along each side, joined by a
     half-smoothed curve (a gentle, irregular wave rather than a perfect spline);
@@ -80,6 +79,14 @@ Everything AresPilot does, and how far each part is. The short version is in the
 
 ### 🧪 Implemented but not fully tested
 
+- **Earthquakes and heroes** (every Home Village strategy). Earthquakes along the left-right
+  diagonal of the village, from either end; Dragon Duke and Queen at that corner; the other heroes one
+  per side. Each ability fires 0.4 s after its hero.
+- **Deployment length** (Home Village). Troops, earthquakes and heroes take a random 5.5-7.5 s,
+  ±25% and never below 4.8 s, drawn again for every attack; dragged troops keep their own time.
+- **Barch strategy (Home Village).** 22 Barbarian + Archer drops along a lap of the village,
+  with a random start corner, direction and spacing every attack: the lap closes with 17 to 24
+  troops, so it sometimes overlaps its start and sometimes stops a little short. More than 50 live attacks so far.
 - **Reward chests (November 2026 update).** The end-of-battle chest (Claim Reward) and the
   Star Bonus chests (after 2 stars, and the 5-star "Star Bonus Received!" Claim) are
   claimed, tapped open and continued, whatever the chest or the reward is.
@@ -105,7 +112,6 @@ Everything AresPilot does, and how far each part is. The short version is in the
   See [docs/event-rewards.md](event-rewards.md).
 - **Sneaky Goblin** with the new troop placement (shares the Valkyrie/Super Minion code,
   not run live yet).
-- **Earthquake "Random Placement"** after the fix.
 - **Gem dialog recovery** in rare cases (seen once during a large elixir batch, cause not
   confirmed).
 - **Run until maxed / idling** logic with the new panel (inherited from upstream, not

@@ -74,12 +74,12 @@ class EventTests(unittest.TestCase):
         positions = {'queen.png': (450, 660), 'king.png': (550, 660)}
         vision.find_template.side_effect = lambda frame, name, **kw: positions.get(name, (None, None))
         strategy = AttackStrategy(self.input, vision, config, self.stop)
-        strategy._random_hero_point = Mock(return_value=(800, 300))
-        with patch('app.core.strategies._HERO_ABILITY_DELAY', (0.0, 0.0)):
-            strategy.deploy_heroes(frame)
-            strategy.activate_hero_abilities()
-        ability_clicks = [c.args for c in self.input.click.call_args_list[-2:]]
-        self.assertCountEqual(ability_clicks, list(positions.values()))
+        strategy._corner_spots = Mock(return_value=[(800, 300), (810, 310)])
+        strategy._side_spots = Mock(return_value=[(100, 300)] * 4)
+        strategy.deploy_heroes(frame, 'left')
+        # Two cards, two spots, two abilities: the ability reuses the card's position.
+        self.assertCountEqual([c.args for c in self.input.click_at.call_args_list],
+                              [(450, 660), (800, 300), (450, 660), (550, 660), (100, 300), (550, 660)])
         self.assertEqual(sum(c.args[1]=='queen.png' for c in vision.find_template.call_args_list), 1)
 
     def test_exit_immediately_after_reward_clears(self):
@@ -108,13 +108,13 @@ class EventTests(unittest.TestCase):
         vision = Mock()
         vision.find_template.side_effect = lambda f, name, **kw: (450, 660) if name=='queen.png' else (None,None)
         strategy = AttackStrategy(self.input, vision, Mock(), self.stop)
-        strategy._random_hero_point = Mock(return_value=(800,300))
-        strategy._reward_checkpoint = Mock(side_effect=[(frame,False)]*7+[(frame,True)])
+        strategy._corner_spots = Mock(return_value=[(800,300)]*2)
+        strategy._side_spots = Mock(return_value=[(100,300)]*4)
+        # duke (missing), queen, then the reward right before the queen's ability
+        strategy._reward_checkpoint = Mock(side_effect=[(frame,False)]*2+[(frame,True)]+[(frame,False)]*4)
         strategy._relocate_abilities = Mock(return_value=[])
-        with patch('app.core.strategies._HERO_ABILITY_DELAY', (0.0, 0.0)):
-            strategy.deploy_heroes(frame)
-            strategy.activate_hero_abilities()
-        self.assertEqual(self.input.click.call_count, 2)
+        strategy.deploy_heroes(frame, 'left')
+        self.assertEqual(self.input.click_at.call_count, 2)
 
 
 class StarBonusTests(unittest.TestCase):

@@ -1,9 +1,7 @@
-'''Humanized deployment: troop drag band, random hero points, delayed abilities.'''
+'''Humanized deployment: troop drag band.'''
 import _testenv  # noqa: F401 — must precede the app imports (test log folder)
 import math
 import random
-import threading
-import time
 import unittest
 from unittest.mock import Mock
 
@@ -76,51 +74,6 @@ class DragBandTests(unittest.TestCase):
         p1 = s._band_segment(a, a, b, 0.0, tile)[0]
         p2 = s._band_segment(a, a, b, 0.0, tile)[0]
         self.assertNotEqual([tuple(map(round, p)) for p in p1[:10]], [tuple(map(round, p)) for p in p2[:10]])
-
-
-class HeroPointTests(unittest.TestCase):
-
-    def test_points_are_spread_and_safe(self):
-        (s, frame) = strategy()
-        (fh, fw) = frame.shape[:2]
-        random.seed(3)
-        points = [s._random_hero_point(frame) for _ in range(200)]
-        for (x, y) in points:
-            self.assertTrue(fh * st._HERO_SAFE_Y_FRAC[0] <= y <= fh * st._HERO_SAFE_Y_FRAC[1], (x, y))
-            self.assertTrue(fw * st._HERO_SAFE_X_FRAC[0] <= x <= fw * st._HERO_SAFE_X_FRAC[1], (x, y))
-        # Not two fixed edges any more: points on both halves of the map, left and right of center.
-        self.assertTrue(any(x < fw * 0.3 for x, _ in points) and any(x > fw * 0.7 for x, _ in points))
-        self.assertTrue(any(y > fh * 0.55 for _, y in points))  # lower edges used too
-        self.assertGreater(len(set(points)), 150)
-
-
-class AbilityDelayTests(unittest.TestCase):
-
-    def test_abilities_fire_on_their_own_clock(self):
-        (s, _frame) = strategy()
-        stop = threading.Event()
-        s.stop_event = stop
-        clicks = []
-        s.input.click.side_effect = lambda x, y, pause = 0: clicks.append((time.monotonic(), x))
-        now = time.monotonic()
-        s._pending_abilities = [(now + 0.6, 2, 0, None), (now + 0.0, 1, 0, None), (now + 0.3, 3, 0, None)]
-        s.activate_hero_abilities()
-        self.assertEqual([x for _t, x in clicks], [1, 3, 2])  # in due order, not deploy order
-        self.assertGreaterEqual(clicks[-1][0] - now, 0.55)
-
-    def test_delays_within_0_10_seconds(self):
-        self.assertEqual(st._HERO_ABILITY_DELAY, (0.0, 10.0))
-
-    def test_stop_interrupts_the_wait(self):
-        (s, _frame) = strategy()
-        stop = threading.Event()
-        stop.set()
-        s.stop_event = stop
-        s._pending_abilities = [(time.monotonic() + 5, 1, 0, None)]
-        started = time.monotonic()
-        s.activate_hero_abilities()
-        self.assertLess(time.monotonic() - started, 1.0)
-        s.input.click.assert_not_called()
 
 
 if __name__ == '__main__':

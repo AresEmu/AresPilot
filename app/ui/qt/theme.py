@@ -44,7 +44,7 @@ SPACING = {
 RADIUS = 12
 SIDEBAR_WIDTH = 196
 WINDOW_DEFAULT = (960, 680)
-WINDOW_MIN = (760, 540)
+WINDOW_MIN = (860, 540)
 
 _SANS_CANDIDATES = ('SF Pro Text', 'Segoe UI Variable Text', 'Inter', 'Segoe UI')
 _MONO_CANDIDATES = ('SF Mono', 'Cascadia Mono', 'Cascadia Code', 'Consolas')
