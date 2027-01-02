@@ -80,4 +80,5 @@ class BattleRewards:
         h, w = frame.shape[:2]
         x = round(w * random.uniform(*_RIGHT_CARD_X))
         y = round(h * random.uniform(*_RIGHT_CARD_Y))
-        self.input.click_at(x, y)
+        self.input.react()
+        self.input.click_at(x, y, hold = True)

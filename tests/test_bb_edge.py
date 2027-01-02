@@ -126,6 +126,112 @@ class SpreadTests(unittest.TestCase):
         self.assertEqual(bb_edge.drop_points(self.frame, whole, 6, random.Random(0)), [])
 
 
+class MachineTests(unittest.TestCase):
+    '''The machine (Battle or Flying) has a spot of its own, in both stages.'''
+
+    CARDS = [(400 + 120 * i, 1330) for i in range(8)]
+    MACHINE = (280, 1330)
+
+    def setUp(self):
+        from app.core import bb_edge
+        self.frame = np.zeros((1440, 2560, 3), dtype = np.uint8)
+        self.villages = [(self.frame, bb_edge.synthetic_hull((1220, 700), self.frame))]
+        if HAVE_SCREENS:
+            self.villages += [(f, bb_edge.border_hull(f)) for f in map(shot, ('firstattackzoomout', 'secondattackzoomout', '2ndvillage'))]
+
+    @staticmethod
+    def clearance(spot, others, width = 2560):
+        return min(float(np.hypot(spot[0] - x, spot[1] - y)) for (x, y) in others) / (0.0195 * width)
+
+    def bot(self, hull, missed = ()):
+        from app.core.bot import Bot
+        bot = Bot.__new__(Bot)
+        bot.stop_event = Mock()
+        bot.stop_event.is_set.return_value = False
+        bot.stop_event.wait.return_value = False
+        bot.window = Mock()
+        bot.window.screenshot.return_value = self.frame
+        bot.input = Mock()
+        bot._loot_prioritise = 'both'
+        bot._update_config_size = Mock()
+        bot._bb_zoom_out = Mock()
+        bot._bb_activate_abilities = Mock()
+        bot._bb_read_border = Mock(return_value = (self.frame, hull))
+        bot._bb_dragon_cards = Mock(return_value = (self.CARDS, self.MACHINE))
+        bot._bb_undeployed_slots = Mock(side_effect = list(missed) + [[]] * 3)
+        return bot
+
+    def test_one_more_point_away_from_many_dragons(self):
+        from app.core import bb_edge
+        for (frame, hull) in self.villages:
+            for count in (6, 8, 11):
+                for seed in range(5):
+                    dragons = bb_edge.drop_points(frame, hull, count, random.Random(seed))
+                    extra = bb_edge.drop_points(frame, hull, 1, random.Random(seed), avoid = dragons)
+                    self.assertEqual(len(extra), 1)
+                    self.assertNotIn(extra[0], dragons)
+
+    def test_five_tiles_from_every_dragon_or_the_farthest_free_spot(self):
+        from app.core import bb_edge
+        crowded = 0
+        for (frame, hull) in self.villages:
+            (h, w) = frame.shape[:2]
+            free = [p for (_d, spots) in bb_edge.free_spots(hull, bb_edge.hull_centre(hull), w, h) for (_t, p) in spots]
+            for count in (5, 6, 8, 11):
+                for seed in range(8):
+                    dragons = bb_edge.drop_points(frame, hull, count, random.Random(seed))
+                    spot = bb_edge.machine_point(frame, hull, dragons, random.Random(seed))
+                    self.assertIn(spot, free)  # 2-8 tiles out, on the floor, off the HUD
+                    self.assertNotIn(spot, dragons)
+                    clear = self.clearance(spot, dragons, w)
+                    if clear < bb_edge.SEPARATION_TILES:
+                        crowded += 1
+                        self.assertAlmostEqual(clear, max(self.clearance(p, dragons, w) for p in free))
+                        self.assertGreater(clear, 2.0)
+        self.assertGreater(crowded, 0)  # the crowded floor was really covered
+
+    def test_no_free_spot_for_the_machine(self):
+        from app.core import bb_edge
+        whole = np.array([[0, 0], [2559, 0], [2559, 1439], [0, 1439]], dtype = np.int32).reshape(-1, 1, 2)
+        self.assertIsNone(bb_edge.machine_point(self.frame, whole, [(1, 1)]))
+        bot = self.bot(self.villages[0][1])
+        with patch('app.core.bot.bb_edge.machine_point', return_value = None):
+            self.assertTrue(bot._bb_drop_troops(self.frame, self.villages[0][1], self.CARDS, self.MACHINE, 't'))
+        clicks = [c.args[:2] for c in bot.input.click.call_args_list]
+        self.assertIn(clicks[-1], clicks[1:-2:2])  # falls back to a dragon's spot
+
+    def test_both_stages_drop_it_last_and_retries_keep_away(self):
+        hull = self.villages[0][1]
+        for (stage, reveal) in (('_deploy_bb_baby_dragons', 0), ('_bb_trophy_deploy_stage2', 2)):
+            for seed in range(5):
+                random.seed(seed)
+                bot = self.bot(hull, missed = [[self.CARDS[2], self.CARDS[5]], [self.CARDS[2]]])
+                self.assertTrue(getattr(bot, stage)(self.frame))
+                clicks = [c.args[:2] for c in bot.input.click.call_args_list][reveal:]
+                self.assertEqual(len(clicks), 2 * (8 + 1 + 3))
+                (dragons, machine, retries) = (clicks[1:16:2], clicks[17], clicks[19::2])
+                self.assertEqual(clicks[16], self.MACHINE)
+                self.assertNotIn(machine, dragons + retries)
+                self.assertGreater(self.clearance(machine, dragons), 2.0)
+                self.assertGreater(self.clearance(machine, retries), 1.0, (stage, seed))
+
+    def test_a_new_pause_for_every_card_and_drop(self):
+        hull = self.villages[0][1]
+        (selects, drops) = ([], [])
+        for _run in range(40):
+            for (stage, reveal) in (('_deploy_bb_baby_dragons', 0), ('_bb_trophy_deploy_stage2', 2)):
+                bot = self.bot(hull)
+                getattr(bot, stage)(self.frame)
+                pauses = [c.kwargs['pause'] for c in bot.input.click.call_args_list]
+                selects += pauses[reveal::2] + pauses[:1] * bool(reveal)  # stage 2: also the first tap
+                drops += pauses[reveal + 1::2]
+        for (values, low, high) in ((selects, 0.18, 0.32), (drops, 0.08, 0.16)):
+            self.assertEqual(len(set(values)), len(values))  # drawn again every time
+            self.assertTrue(low <= min(values) and max(values) <= high)
+        eight_dragons = 8 * (sum(selects) / len(selects) + sum(drops) / len(drops))
+        self.assertAlmostEqual(eight_dragons, 3.0, delta = 0.2)
+
+
 @unittest.skipUnless(HAVE_SCREENS, 'screens/ with the Builder Base edge captures not available')
 class DeployTests(unittest.TestCase):
 

@@ -5,6 +5,15 @@
 ### Added
 - **Open game button**, next to Start: opens Clash of Clans through Google Play Games, or
   brings its window to the front (and restores it if minimised) when it is already open.
+- **Stop when gold and elixir reach** (Home Village, *Modes*): ends the run once both are at the
+  amount you choose, or both storages are full ("Full" = only when full). Off by default; not
+  used with Star Bonus or Ranked attack fill.
+
+### Changed
+- **Builder Base machine on a spot of its own**, in both stages: at least 5 tiles from every
+  dragon, or the farthest free spot when the floor is crowded (it was dropped on a dragon's
+  spot). Dragons dropped again keep away from it too.
+- **Timing changes.**
 
 ## 1.3.0
 

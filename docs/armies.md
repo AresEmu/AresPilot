@@ -90,8 +90,9 @@ development). Per battle:
    floor that gap shrinks step by step; past that, each dragon takes the free spot farthest
    from the others, so two dragons never share a spot.
 5. **Drop** each dragon on its spot, its card selected on the dragon's head — never on the
-   troop-switch button — all within ~3 s. The Battle Machine / Flying Machine goes with one
-   of the dragons.
+   troop-switch button — all within ~3 s. The Battle Machine / Flying Machine goes
+   last, on a spot of its own at least 5 tiles from every dragon (the farthest free spot on
+   a crowded floor).
 6. **Retry missed drops.** A card that still shows its troop-switch button was not deployed:
    it is dropped again 2–3 tiles out, away from every spot already used, up to 5 rounds.
 7. **Abilities**: every card clicked together after a random **10–20 s** (not in *Elixir*

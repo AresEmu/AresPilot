@@ -6,6 +6,11 @@ from typing import Tuple
 from app.services.window import WindowService, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, MK_LBUTTON, WM_MOUSEWHEEL, WHEEL_DELTA
 from app.utils.logger import setup_logger
 logger = setup_logger('InputService')
+# How long a tap keeps the button down. Troop placement taps skip it: they
+# come every 70-100 ms, so it would make every deployment 1.6-3.2 s longer (measured).
+_TAP_HOLD = (0.04, 0.13)
+# Before a click on something just seen on the screen (button, popup, card).
+_REACTION = (0.15, 0.5)
 
 class InputService:
     '''Handles mouse and keyboard injection.'''
@@ -62,31 +67,44 @@ Clamp client-style coordinates into the current captured window rectangle
         return sy << 16 | sx
 
     
-    def click(self, x, y, pause = 1, rand = True):
-        '''Performs a click with optional randomization and delay.'''
+    def react(self):
+        '''The moment between seeing something and tapping it.'''
+        time.sleep(random.uniform(*_REACTION))
+
+    
+    def click(self, x, y, pause = 1, rand = True, react = True):
+        '''Performs a click with optional randomization and delay. ``rand = False`` is for
+        battle taps (cards, drops, abilities): exact point, no reaction time, no hold, so the
+        deployment keeps its own pace. ``react = False``: a tap on empty ground, not on
+        something seen on the screen.'''
         if rand:
             x += random.randint(-15, 15)
             y += random.randint(-15, 15)
-        self._inject_click(x, y)
+            if react:
+                self.react()
+        self._inject_click(x, y, hold = rand)
         sleep_time = random.uniform(pause - pause * 0.2, pause + pause * 0.2)
         time.sleep(max(0.1, sleep_time))
 
     
-    def _inject_click(self, x, y):
+    def _inject_click(self, x, y, hold = True):
         hwnd = self.window_service.hwnd
         if not hwnd:
             return None
         lparam = self._make_lparam(int(x), int(y))
         self.user32.SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lparam)
+        if hold:
+            time.sleep(random.uniform(*_TAP_HOLD))
         self.user32.SendMessageW(hwnd, WM_LBUTTONUP, 0, lparam)
 
     
-    def click_at(self, x, y, rand = False):
-        '''Single mouse down/up at (x, y) with no delay (for chained clicks with custom timing).'''
+    def click_at(self, x, y, rand = False, hold = False):
+        '''Single mouse down/up at (x, y) with no delay (for chained clicks with custom timing).
+        ``hold``: keep the button down for _TAP_HOLD; off for troop placement.'''
         if rand:
             x += random.randint(-15, 15)
             y += random.randint(-15, 15)
-        self._inject_click(int(x), int(y))
+        self._inject_click(int(x), int(y), hold = hold)
 
     
     def mouse_down(self, x, y):

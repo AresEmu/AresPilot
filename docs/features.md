@@ -73,6 +73,8 @@ Everything AresPilot does, and how far each part is. The short version is in the
 - **Settings auto-save** on every change; Duration field fixed.
 - **Open game button** (Run page, next to Start). Opens Clash of Clans through Google Play
   Games, or brings its window to the front when it is already open. It does not start a run.
+- **Loot limit** (Home Village). Ends the run when gold and elixir both reach the chosen
+  millions, or when an attack leaves both unchanged (storages full, at any Town Hall level).
 - **AresPilot data folder.** Settings, logs and debug frames live in
   `%LOCALAPPDATA%\AresPilot`; on the first start, settings from an older `BasePilot`
   install are copied over automatically (the old folder is left untouched).
@@ -100,8 +102,9 @@ Everything AresPilot does, and how far each part is. The short version is in the
   random **2–8 tiles** outside the border, spread evenly around the village and at least
   **5 tiles** from the others (never two on the same spot), all within ~3 s. Spots never
   land off the playable floor, on the HUD, on the troop bar or on the buttons: when a big
-  village fills one side, the dragons share the open sides. The machine is dropped with one
-  of the dragons; all abilities fire together after a random 10–20 s. In the second village the
+  village fills one side, the dragons share the open sides. The machine goes
+  last, on a spot of its own at least 5 tiles from every dragon (the farthest free spot when
+  the floor is crowded); all abilities fire together after a random 10–20 s. In the second village the
   bot first taps a building with a dragon selected to make the game show the border.
 - **Missed-drop retries.** Dragons the game did not take (their card still shows the troop
   switch button) are dropped again closer to the border, up to 5 rounds.

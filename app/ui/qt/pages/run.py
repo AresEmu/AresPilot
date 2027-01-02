@@ -20,6 +20,23 @@ from app.utils.player_list_store import PlayerEntry, load_players
 # Games starts its own virtual machine first, so a cold start is slow.
 _GAME_POLL_MS = 1000
 _GAME_POLL_TRIES = 180
+# "Stop at" loot limit, in millions of gold and elixir; 0 = only when the storages are full.
+_STOP_AT_LOOT_MAX_M = 50
+
+
+class _LootSpin(QSpinBox):
+    '''Ignores the wheel until clicked: scrolling the page must not change the limit.'''
+
+    def __init__(self):
+        super().__init__()
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)  # the default takes focus on the wheel
+
+    def wheelEvent(self, event):
+        if self.hasFocus():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
 
 class RunPage(QWidget):
     _STRATEGY_LABELS = [
@@ -170,7 +187,7 @@ class RunPage(QWidget):
         return card
 
     
-    _UNTIL_HINT_HOME = 'Farms, upgrades, and idles in a loop until you press Stop. When storages are full and nothing can be started, the bot waits and rechecks every 5 minutes instead of attacking for nothing.'
+    _UNTIL_HINT_HOME = 'Farms, upgrades, and idles in a loop until you press Stop. When storages are full and nothing can be started, the bot waits and rechecks every 4-6 minutes instead of attacking for nothing.'
     _UNTIL_HINT_BB = 'Builder Base: attacks (and upgrades walls, if on) in a loop until you press Stop — no time limit.'
 
     def _build_schedule_card(self):
@@ -258,6 +275,24 @@ class RunPage(QWidget):
         card.card_layout.addWidget(self._ranked)
         self._upgrade_walls = ToggleSwitch('Upgrade walls', parent = card)
         card.card_layout.addWidget(self._upgrade_walls)
+        stop_row = QHBoxLayout()
+        self._stop_at_loot = ToggleSwitch('Stop when gold and elixir reach', parent = card)
+        stop_row.addWidget(self._stop_at_loot)
+        self._stop_at_loot_m = _LootSpin()
+        self._stop_at_loot_m.setRange(0, _STOP_AT_LOOT_MAX_M)
+        self._stop_at_loot_m.setSuffix('M')
+        self._stop_at_loot_m.setSpecialValueText('Full')
+        self._stop_at_loot_m.setFixedWidth(96)
+        self._stop_at_loot_m.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._stop_at_loot_m.setEnabled(False)
+        self._stop_at_loot.toggled.connect(self._stop_at_loot_m.setEnabled)
+        stop_row.addWidget(self._stop_at_loot_m)
+        stop_row.addStretch()
+        card.card_layout.addLayout(stop_row)
+        stop_hint = QLabel('Ends the run when both reach this amount, or when both storages are full. Upgrades, and walls from their own threshold, spend first if on. Not used with Star Bonus or Ranked attack fill.')
+        stop_hint.setWordWrap(True)
+        stop_hint.setStyleSheet(f'''color: {TOKENS['text_muted']}; font-size: 12px;''')
+        card.card_layout.addWidget(stop_hint)
         mr_row = QHBoxLayout()
         self._multi_run = ToggleSwitch('Multi-run', parent = card)
         mr_row.addWidget(self._multi_run)
@@ -389,7 +424,8 @@ class RunPage(QWidget):
         self._last_attacks.setText(str(int(stats.get('attacks', 0))))
         self._last_duration.setText(self._fmt_duration(stats.get('duration_s', 0)))
         ended = stats.get('ended')
-        self._last_note.setText(f'Ended {ended}' if ended else '')
+        reason = stats.get('reason')
+        self._last_note.setText((f'Ended {ended}' + (f' — {reason}' if reason else '')) if ended else '')
 
     def _show_bb_last_session(self, stats):
         self._bb_last_attacks.setText(str(int(stats.get('attacks', 0))))
@@ -640,6 +676,8 @@ class RunPage(QWidget):
         self._set_auto_upgrade_mode(str(self._settings.value('run/autoUpgrade', 'off')))
         self._upgrade_walls.setChecked(self._settings.value('run/upgradeWalls', False, type = bool))
         self._bb_upgrade_walls.setChecked(self._settings.value('run/bbUpgradeWalls', False, type = bool))
+        self._stop_at_loot.setChecked(self._settings.value('run/stopAtLoot', False, type = bool))
+        self._stop_at_loot_m.setValue(self._settings.value('run/stopAtLootM', 0, type = int))
         self._until_maxed.setChecked(self._settings.value('run/untilMaxed', False, type = bool))
         minutes = self._settings.value('run/minutes', 15, type = int)
         if 1 <= minutes <= 999:
@@ -659,10 +697,19 @@ class RunPage(QWidget):
         self._settings.setValue('run/autoUpgrade', self._get_auto_upgrade_mode())
         self._settings.setValue('run/upgradeWalls', self._upgrade_walls.isChecked())
         self._settings.setValue('run/bbUpgradeWalls', self._bb_upgrade_walls.isChecked())
+        self._settings.setValue('run/stopAtLoot', self._stop_at_loot.isChecked())
+        self._settings.setValue('run/stopAtLootM', self._stop_at_loot_m.value())
         self._settings.setValue('run/untilMaxed', self._until_maxed.isChecked())
         self._settings.setValue('run/minutes', self._minutes_spin.value())
 
     
+    def _get_stop_at_loot(self):
+        '''Gold and elixir that end a Home Village run; 0 = full storages, None = off.'''
+        if self._is_builder_base() or not self._stop_at_loot.isChecked():
+            return None
+        return self._stop_at_loot_m.value() * 1000000
+
+
     def _get_minutes(self):
         return self._minutes_spin.value()
 
@@ -708,7 +755,7 @@ class RunPage(QWidget):
         if builder_base and self._get_bb_prioritise() == 'elixir' and not self._confirm_bb_elixir_prioritise():  # [recovered: decompiler inverted both conditions]
             return None
         self._save_choices()
-        self._controller.start(method = method, minutes = mins, star_bonus = star_bonus, ranked_fill = ranked_fill, upgrade_walls = self._bb_upgrade_walls.isChecked() if builder_base else self._upgrade_walls.isChecked(), multi_run_players = multi_arg, builder_base = builder_base, loot_prioritise = self._get_bb_prioritise() if builder_base else 'both', auto_upgrade = 'off' if builder_base else self._get_auto_upgrade_mode())
+        self._controller.start(method = method, minutes = mins, star_bonus = star_bonus, ranked_fill = ranked_fill, upgrade_walls = self._bb_upgrade_walls.isChecked() if builder_base else self._upgrade_walls.isChecked(), multi_run_players = multi_arg, builder_base = builder_base, loot_prioritise = self._get_bb_prioritise() if builder_base else 'both', auto_upgrade = 'off' if builder_base else self._get_auto_upgrade_mode(), stop_at_loot = self._get_stop_at_loot())
 
     
     def is_star_bonus_enabled(self):

@@ -78,9 +78,9 @@ _BB_ZOOM_OUT_CLICKS = 10
 _BB_BORDER_READS = 4
 _BB_BORDER_READ_GAP = 0.2
 # Card select needs time to register before the drop (0.11 s was too short live); card +
-# drop ~0.35 s per troop: 8 troops ~2.8 s, inside the 3 s window.
-_BB_CARD_SELECT_PAUSE = 0.22
-_BB_DEPLOY_CLICK_PAUSE = 0.12
+# drop ~0.37 s per troop: 8 troops ~3 s. Drawn again for every card and every drop.
+_BB_CARD_SELECT_PAUSE = (0.18, 0.32)
+_BB_DEPLOY_CLICK_PAUSE = (0.08, 0.16)
 # Dragons still on the bar after the drop (switch button still there): dropped again, closer
 # to the border (2-3 tiles), away from the drops already made, until placed or these rounds
 # run out.
@@ -93,6 +93,16 @@ _BB_RETURN_HOME_END_BATTLE_RETRIES = 5
 _STAR_BONUS_THRESHOLD = 0.75
 _TROOP_FAILURE_LIMIT = 4
 _TROOP_RETRY_WAIT_SECONDS = 15  # training is instant since the Mar 2025 "Clash Anytime" update — this only lets the UI settle
+# Breaks between two attacks: now and then a short one, and a few long ones drawn at the
+# start of every run (see Bot._plan_long_breaks).
+_SHORT_BREAK_CHANCE = 0.08
+_SHORT_BREAK_SECONDS = (3, 10)
+# Long breaks by run length: (shorter than this many seconds, fewest, most); longer and
+# unlimited runs take the last one.
+_LONG_BREAK_COUNTS = ((600, 0, 0), (1800, 0, 1), (3600, 1, 2), (float('inf'), 1, 3))
+_LONG_BREAK_SECONDS = (40, 120)
+_LONG_BREAK_SPAN = (0.1, 0.9)  # they fall in this part of the run
+_LONG_BREAK_UNLIMITED_SPAN = 7200  # "run until maxed" has no end: within its first two hours
 _RELOAD_GRACE_SECONDS = 180  # let a quick phone check finish before reconnecting over it
 _WALL_BATCH_MAX_ADDS = 15
 _WALL_MENU_SCROLL_STEPS = 8  # OCR positions polled: as-opened + 7 wheel nudges down the list
@@ -119,7 +129,7 @@ _WALL_GOLD_ATTACK_BUFFER = 50000  # gold kept for the Find a Match fee (same mar
 _WALL_BAR_PITCH_FRAC = 0.081  # wall bar button pitch at 1x (frame-width fraction, 2559-wide frames)
 _WALL_BAR_SCALES = (1.0, 0.95, 0.9, 0.85)  # wall selection bar: 1x on the map, ~0.90x beside the open Build panel
 _AUTO_UPGRADE_SCAN_INTERVAL_SECONDS = 600  # full popup scan is OCR-heavy (~15-25s); keep it rare vs the ~35s attack cycle
-_IDLE_RECHECK_SECONDS = 300  # while idling (storages full, nothing startable): wake, recover the screen, re-read state
+_IDLE_RECHECK_SECONDS = (240, 360)  # while idling (storages full, nothing startable): wake, recover the screen, re-read state; drawn per wait
 # Loot-tracker plausibility caps per snapshot interval (one battle): a raid tops out
 # well under these even with boosts — anything larger is an OCR misread that slipped
 # past the ≥0 filter (live repro: "+15.5M elixir" in one battle).
@@ -155,10 +165,12 @@ class Bot:
         self._suppress_loot_negative_error_once = False
 
     
-    def start(self, method, run_time_minutes, star_bonus = False, status_callback = None, loot_callback = None, multi_run_players = None, ranked_fill = False, upgrade_walls = False, builder_base = False, loot_prioritise = 'both', wall_upgrade_threshold = 0, auto_upgrade = MODE_OFF, reserve_builders = 1, state_callback = None, upgrade_order = None, bb_wall_upgrade_threshold = 0):
+    def start(self, method, run_time_minutes, star_bonus = False, status_callback = None, loot_callback = None, multi_run_players = None, ranked_fill = False, upgrade_walls = False, builder_base = False, loot_prioritise = 'both', wall_upgrade_threshold = 0, auto_upgrade = MODE_OFF, reserve_builders = 1, state_callback = None, upgrade_order = None, bb_wall_upgrade_threshold = 0, stop_at_loot = None):
         '''Starts the bot loop. With ``multi_run_players``, runs a full session per enabled player.
         ``run_time_minutes <= 0`` (single Home Village runs only) means UNLIMITED — farm,
-        upgrade and idle until the user stops the bot ("run until maxed").'''
+        upgrade and idle until the user stops the bot ("run until maxed").
+        ``stop_at_loot``: Home Village gold AND elixir at which the run ends (0 = only when
+        both storages are full, None = never); see :meth:`_loot_limit_reached`.'''
         self._status_callback = status_callback
         self._loot_callback = loot_callback
         self._state_callback = state_callback
@@ -180,8 +192,9 @@ class Bot:
         self._auto_upgrade_last_scan = 0
         self._reserve_builders = max(0, int(reserve_builders or 0))
         self._upgrade_order = upgrade_order
+        self._stop_at_loot = None if stop_at_loot is None else max(0, int(stop_at_loot))
         self._advisor = None  # one UpgradeAdvisor per session (it holds execution cooldowns)
-        logger.info(f'''Bot started. Method: {method}, Time: {'unlimited' if unlimited else f'{run_time_minutes}m'}, StarBonus: {star_bonus}, MultiRun: {mr}, RankedFill: {ranked_fill}, UpgradeWalls: {upgrade_walls}, WallThreshold: {self._wall_upgrade_threshold}, BBWallThreshold: {self._bb_wall_upgrade_threshold}, AutoUpgrade: {self._auto_upgrade_mode}, ReserveBuilders: {self._reserve_builders}, BuilderBase: {builder_base}, LootPrioritise: {loot_prioritise}''')
+        logger.info(f'''Bot started. Method: {method}, Time: {'unlimited' if unlimited else f'{run_time_minutes}m'}, StarBonus: {star_bonus}, MultiRun: {mr}, RankedFill: {ranked_fill}, UpgradeWalls: {upgrade_walls}, WallThreshold: {self._wall_upgrade_threshold}, BBWallThreshold: {self._bb_wall_upgrade_threshold}, AutoUpgrade: {self._auto_upgrade_mode}, ReserveBuilders: {self._reserve_builders}, BuilderBase: {builder_base}, LootPrioritise: {loot_prioritise}, StopAtLoot: {'off' if self._stop_at_loot is None else self._stop_at_loot}''')
 
         try:
 
@@ -248,6 +261,7 @@ class Bot:
         self._attacks_done = 0
         self._bb_attacks_done = 0
         self._walls_upgraded = []  # dicts: count, from_level, cost, resource
+        self._end_reason = None  # why the bot ended the run by itself
         self.last_run_summary = None
         self.last_run_stats = None
 
@@ -270,6 +284,7 @@ class Bot:
         return {
             'village': 'home',
             'duration_s': duration,
+            'reason': getattr(self, '_end_reason', None),
             'attacks': int(getattr(self, '_attacks_done', 0)),
             'gold': int(gold), 'elixir': int(elixir), 'dark': int(dark),
             'walls': int(sum(w['count'] for w in walls)),
@@ -517,7 +532,7 @@ wall upgrades for the first pre-Attack snapshot that would otherwise count as an
     
     def _nudge_view_to_reveal_attack(self):
         '''Click ``empty`` (``data.json``) and scroll at anchor to nudge village until Attack is findable.'''
-        self.input.click(pause = 0.15, *self.config.get_point('empty'))
+        self.input.click(pause = 0.15, react = False, *self.config.get_point('empty'))
         self.input.scroll(*self._scroll_point(), 5)
 
     
@@ -707,10 +722,10 @@ deselect, which would eat the upcoming Attack click.'''
             # "Upgrade Walls" popup's Okay blind (live repro: an 8M batch confirmed while
             # the log said "nothing confirmed"). close_all only ever backs out.
             BuildPanel(self).close_all()
-            self.input.click(pause = 0.3, *self.config.get_point('empty'))
+            self.input.click(pause = 0.3, react = False, *self.config.get_point('empty'))
             return
         self._dismiss_open_popup()
-        self.input.click(pause = 0.3, *self.config.get_point('empty'))
+        self.input.click(pause = 0.3, react = False, *self.config.get_point('empty'))
 
 
     def _maybe_upgrade_walls(self, upgrade_walls):
@@ -943,7 +958,7 @@ deselect, which would eat the upcoming Attack click.'''
                 return None
             self._eager_spend_last = now
         logger.info('Idle gate: spend burst (%s) — forcing upgrade passes', state.summary())
-        # Burn through candidates NOW instead of one per 5-minute wake: every failed
+        # Burn through candidates NOW instead of one per 4-6 minute wake: every failed
         # pick lands on cooldown so each retry reaches the next candidate, and every
         # SUCCESS frees loot but may leave another builder idle — keep going until
         # nothing is pickable or the attempts are spent.
@@ -964,18 +979,19 @@ deselect, which would eat the upcoming Attack click.'''
             return None
         reserve = getattr(self, '_reserve_builders', 1)
         cb = getattr(self, '_status_callback', None)
-        logger.info('Idle gate: nothing startable with storages full (%s) — pausing attacks, rechecking every %ds', state.summary(), _IDLE_RECHECK_SECONDS)
+        logger.info('Idle gate: nothing startable with storages full (%s) — pausing attacks, rechecking every %d-%ds', state.summary(), *_IDLE_RECHECK_SECONDS)
         while True:
             self._check_stop()
             if deadline and time.time() >= deadline:
                 return None
-            msg = f'''Idling — {state.summary() if state else 'state unreadable'}; recheck in {_IDLE_RECHECK_SECONDS // 60}m'''
+            recheck = self._idle_recheck_seconds()
+            msg = f'''Idling — {state.summary() if state else 'state unreadable'}; recheck in {round(recheck / 60)}m'''
             if state is not None and state.lab_idle:
                 msg += ' — LAB IS IDLE: start a research!'
             if cb:
                 cb(msg)
             self._emit_village_state(state, 'idling')
-            if self.stop_event.wait(_IDLE_RECHECK_SECONDS):
+            if self.stop_event.wait(recheck):
                 return None
             # The game disconnects after a few idle minutes — recovery clicks Reload
             # (after its own grace period) and walks back to the home screen.
@@ -1646,14 +1662,96 @@ deselect, which would eat the upcoming Attack click.'''
         return (None, None)
 
     
+    def _loot_limit_reached(self, before = None):
+        '''True when the run has to end on loot: gold AND elixir both at the user's limit, or
+        both storages full. Full = the amounts read before the last attack (``before``) did
+        not move at all after it: with room left the loot, or at least the Find a Match fee,
+        changes them. Two agreeing reads are needed, a single misread never ends a run.
+        Auto upgrade, when on, gets to spend first: the run goes on if that is enough.'''
+        limit = getattr(self, '_stop_at_loot', None)
+        if limit is None:
+            return False
+
+        def reached(triplet):
+            if triplet is None:
+                return None
+            if limit > 0 and min(triplet[0], triplet[1]) >= limit:
+                return 'limit'
+            if before is not None and tuple(triplet[:2]) == tuple(before[:2]):
+                return 'full'
+            return None
+
+        frame = self.window.screenshot()
+        if frame is None:
+            return False
+        self._update_config_size(frame)
+        if not reached(read_hud_triplet(frame)):
+            return False
+        triplet = self._read_hud_triplet_stable()
+        why = reached(triplet)
+        if why and self._spend_on_upgrades():
+            triplet = self._read_hud_triplet_stable()
+            why = reached(triplet)
+        if not why:
+            return False
+        amounts = f'gold {self._fmt_int(triplet[0])}, elixir {self._fmt_int(triplet[1])}'
+        msg = f'Loot limit reached ({amounts}) — run finished.' if why == 'limit' else f'Storages full ({amounts}) — run finished.'
+        logger.info(msg)
+        self._end_reason = 'loot limit reached' if why == 'limit' else 'storages full'
+        cb = getattr(self, '_status_callback', None)
+        if cb:
+            cb(msg)
+        return True
+
+    def _spend_on_upgrades(self):
+        '''Upgrade passes now, whatever the scan interval, until nothing more can start (at
+        most 5, like the idle gate). True when at least one upgrade was tried.'''
+        if getattr(self, '_auto_upgrade_mode', MODE_OFF) not in LIVE_UPGRADE_MODES:
+            return False
+        tried = False
+        for _attempt in range(5):
+            self._check_stop()
+            result = self._maybe_auto_upgrade(force = True)
+            if result is None or (result.pick is None and not result.collecting):
+                break
+            tried = tried or result.pick is not None
+        return tried
+
+    @staticmethod
+    def _plan_long_breaks(duration_seconds):
+        '''Draw the long breaks of a run, fewer in a short one: [(when, seconds), ...] in order
+        of time.'''
+        span = duration_seconds if duration_seconds > 0 else _LONG_BREAK_UNLIMITED_SPAN
+        (fewest, most) = next(counts for (limit, *counts) in _LONG_BREAK_COUNTS if span < limit)
+        now = time.time()
+        return sorted((now + span * random.uniform(*_LONG_BREAK_SPAN), random.uniform(*_LONG_BREAK_SECONDS))
+                      for _ in range(random.randint(fewest, most)))
+
+    def _break_between_attacks(self, long_breaks, deadline):
+        '''Between two attacks: the next long break once its time has come, else a short one
+        with _SHORT_BREAK_CHANCE. Skipped when the run would end during it. True = stop.'''
+        now = time.time()
+        if long_breaks and now >= long_breaks[0][0]:
+            (_when, seconds) = long_breaks.pop(0)
+        elif random.random() < _SHORT_BREAK_CHANCE:
+            seconds = random.uniform(*_SHORT_BREAK_SECONDS)
+        else:
+            return False
+        if deadline is not None and now + seconds >= deadline:
+            return False
+        logger.info('Break between attacks: %.0f s', seconds)
+        return self.stop_event.wait(seconds)
+
+    
     def _run_loop(self, method_id, duration_seconds, star_bonus = False, ranked_fill = False, upgrade_walls = False):
         start_time = time.time()
+        self._end_reason = None  # multi-run: not the previous account's
         if self.stop_event.wait(1):
             return None
         frame = self.window.screenshot()
         self._update_config_size(frame)
         empty_pt = self.config.get_point('empty')
-        self.input.click(pause = 0.2, *empty_pt)
+        self.input.click(pause = 0.2, react = False, *empty_pt)
         self.input.scroll(*self._scroll_point(), 20)
         delay = random.uniform(0.1, 0.3)
         if self.stop_event.wait(delay):
@@ -1664,8 +1762,13 @@ deselect, which would eat the upcoming Attack click.'''
         # duration_seconds == 0 → unlimited ("run until maxed"): only the user's Stop
         # ends the session; full storages park the loop in _maybe_idle instead.
         deadline = start_time + duration_seconds if duration_seconds else None
+        long_breaks = self._plan_long_breaks(duration_seconds)
         self._maybe_upgrade_walls(upgrade_walls)
         self._maybe_auto_upgrade()
+        # Star Bonus and ranked runs are not about loot: full storages do not end them.
+        loot_run = not star_bonus and not ranked_fill
+        if loot_run and self._loot_limit_reached():
+            return None
         self._maybe_idle(deadline)
         # UI ottobre 2026: clicking a Build-panel row zooms the camera onto that
         # building, and the zoom carries into the next battle (live repro: first
@@ -1676,7 +1779,10 @@ deselect, which would eat the upcoming Attack click.'''
         troop_failures = 0
         while deadline is None or time.time() < deadline:
             self._check_stop()
+            attacks = getattr(self, '_attacks_done', 0)
             outcome = self._find_match_and_attack(method_id, ranked_fill)
+            # Loot before this attack, None when it did not take place.
+            before = getattr(self, '_loot_prev_resources', None) if getattr(self, '_attacks_done', 0) > attacks else None
             self._return_home()
             self._home_screen_recovery()
             if outcome == 'ranked_limit':
@@ -1688,12 +1794,13 @@ deselect, which would eat the upcoming Attack click.'''
                         # Run-until-maxed must never stop on its own: long back-off
                         # instead (a stuck popup / event screen usually clears, and
                         # recovery runs again on the next attempt).
-                        msg = f'''Troops not found {troop_failures} times in a row — backing off {_IDLE_RECHECK_SECONDS // 60}m, then retrying (run until maxed).'''
+                        backoff = self._idle_recheck_seconds()
+                        msg = f'''Troops not found {troop_failures} times in a row — backing off {round(backoff / 60)}m, then retrying (run until maxed).'''
                         logger.warning(msg)
                         if cb:
                             cb(msg)
                         troop_failures = 0
-                        if self.stop_event.wait(_IDLE_RECHECK_SECONDS):
+                        if self.stop_event.wait(backoff):
                             return None
                         self._home_screen_recovery()
                         continue
@@ -1715,6 +1822,9 @@ deselect, which would eat the upcoming Attack click.'''
                 troop_failures = 0
             self._maybe_upgrade_walls(upgrade_walls)
             self._maybe_auto_upgrade()
+            # After the walls and upgrades: what they could spend is already gone.
+            if loot_run and self._loot_limit_reached(before):
+                return None
             self._maybe_idle(deadline)
             self.input.scroll(*self._scroll_point(), 20)  # full zoom-out: a panel row click zooms in
             if self.stop_event.wait(random.uniform(0.15, 0.25)):
@@ -1722,12 +1832,15 @@ deselect, which would eat the upcoming Attack click.'''
             if star_bonus and self._is_star_bonus_claimed():
                 logger.info('Star bonus claimed (star icons no longer visible). Stopping.')
                 return None
+            if self._break_between_attacks(long_breaks, deadline):
+                return None
         return None
 
     
     def _run_builder_base_loop(self, duration_seconds, star_bonus = False, upgrade_walls = False):
         '''Builder Base farming: Attack → Find Now → Baby Dragon deploy → end battle or surrender → Return Home.'''
         start_time = time.time()
+        self._end_reason = None
         # Wall prices are per village: never carry Home Village levels into the BB.
         self._wall_costs = set()
         self._wall_cost_resource = {}
@@ -1741,7 +1854,7 @@ deselect, which would eat the upcoming Attack click.'''
         if not frame is None:
             self._update_config_size(frame)
         empty_pt = self.config.get_point('empty')
-        self.input.click(pause = 0.2, *empty_pt)
+        self.input.click(pause = 0.2, react = False, *empty_pt)
         self.input.scroll(*self._scroll_point(), 20)
         if self.stop_event.wait(random.uniform(0.1, 0.3)):
             return None
@@ -1752,6 +1865,8 @@ deselect, which would eat the upcoming Attack click.'''
                 cb(msg)
             return None
         # duration_seconds == 0 → unlimited ("run until maxed"): only Stop ends the run.
+        deadline = start_time + duration_seconds if duration_seconds > 0 else None
+        long_breaks = self._plan_long_breaks(duration_seconds)
         no_dragon_failures = 0
         while duration_seconds <= 0 or time.time() - start_time < duration_seconds:
             self._check_stop()
@@ -1814,6 +1929,8 @@ deselect, which would eat the upcoming Attack click.'''
                 return None
             if self.stop_event.wait(random.uniform(0.35, 0.6)):
                 return None
+            if self._break_between_attacks(long_breaks, deadline):
+                return None
         return None
 
     
@@ -1833,11 +1950,17 @@ deselect, which would eat the upcoming Attack click.'''
             if cb:
                 cb(msg)
             return True
-        msg = f'''Builder Base: no Baby Dragon {failures} times in a row — backing off {_IDLE_RECHECK_SECONDS // 60}m, then retrying (run until maxed).'''
+        backoff = self._idle_recheck_seconds()
+        msg = f'''Builder Base: no Baby Dragon {failures} times in a row — backing off {round(backoff / 60)}m, then retrying (run until maxed).'''
         logger.warning(msg)
         if cb:
             cb(msg)
-        return self.stop_event.wait(_IDLE_RECHECK_SECONDS)
+        return self.stop_event.wait(backoff)
+
+    @staticmethod
+    def _idle_recheck_seconds():
+        '''How long to idle or back off before looking again: 4-6 minutes, new at every call.'''
+        return random.uniform(*_IDLE_RECHECK_SECONDS)
 
     def _bb_pan_down_left_from_center(self):
         '''Pan BB view down-left from screen center (~500px) to reveal the boat / elixir cart.'''
@@ -1879,7 +2002,7 @@ deselect, which would eat the upcoming Attack click.'''
                     (x, y) = self.vision.find_template(frame, template, threshold = 0.8, region = roi)
                     if x:
                         return (x, y)
-            self.input.click(pause = 0.15, *empty_pt)
+            self.input.click(pause = 0.15, react = False, *empty_pt)
         return (None, None)
 
     
@@ -1910,7 +2033,7 @@ Okay button. Returns True when the popup was found and closed.'''
         if self.stop_event.wait(0.35):
             return None
         self._bb_dismiss_star_bonus()
-        self.input.click(pause = 0.15, *self.config.get_point('empty'))
+        self.input.click(pause = 0.15, react = False, *self.config.get_point('empty'))
         if self.stop_event.wait(0.15):
             return None
         self._bb_pan_down_left_from_center()
@@ -1924,7 +2047,7 @@ Okay button. Returns True when the popup was found and closed.'''
                 logger.warning('Builder Base: collect.png not found after elixir cart')
         else:
             logger.debug('Builder Base: fullecart not visible — skipping cart collect')
-        self.input.click(pause = 0.15, *self.config.get_point('empty'))
+        self.input.click(pause = 0.15, react = False, *self.config.get_point('empty'))
 
     
     def _bb_zoom_out(self, frame):
@@ -2006,30 +2129,29 @@ Okay button. Returns True when the popup was found and closed.'''
     def _bb_drop_troops(self, frame, hull, cards, machine, label):
         '''Each dragon on its own spot outside ``hull``, spread evenly around the village and
         at least a few tiles from the others (see bb_edge.drop_points); each card selected
-        explicitly then dropped; the machine goes with one of the dragons. False when no spot
-        is free.'''
+        explicitly then dropped; the machine goes last, on a spot of its own away from the
+        dragons (bb_edge.machine_point). False when no spot is free.'''
         drops = bb_edge.drop_points(frame, hull, len(cards))
         if not drops:
             return False
-        started = time.time()
-        self._bb_tap_cards_onto(cards, drops)
+        used = list(drops)
         if machine is not None:
-            (px, py) = random.choice(drops)
-            self.input.click(machine[0], machine[1], pause = _BB_CARD_SELECT_PAUSE, rand = False)
-            self.input.click(px, py, pause = _BB_DEPLOY_CLICK_PAUSE, rand = False)
-        logger.info('Builder Base (%s): %d dragon(s)%s on %d spot(s) %.1f+ tiles apart in %.1fs', label, len(cards), ' + machine' if machine else '', len(drops), bb_edge.min_separation_tiles(drops, frame.shape[1]) if len(drops) > 1 else 0.0, time.time() - started)
-        self._bb_redeploy_missed(frame, hull, cards, label, drops)
+            used.append(bb_edge.machine_point(frame, hull, drops) or random.choice(drops))
+        started = time.time()
+        self._bb_tap_cards_onto(list(cards) + ([machine] if machine is not None else []), used)
+        logger.info('Builder Base (%s): %d dragon(s)%s on %d spot(s) %.1f+ tiles apart in %.1fs', label, len(cards), ' + machine' if machine else '', len(used), bb_edge.min_separation_tiles(used, frame.shape[1]) if len(used) > 1 else 0.0, time.time() - started)
+        self._bb_redeploy_missed(frame, hull, cards, label, used)
         return True
 
     def _bb_tap_cards_onto(self, cards, drops):
         for ((cx, cy), (px, py)) in zip(cards, drops):
             self._check_stop()
-            self.input.click(cx, cy, pause = _BB_CARD_SELECT_PAUSE, rand = False)
-            self.input.click(px, py, pause = _BB_DEPLOY_CLICK_PAUSE, rand = False)
+            self.input.click(cx, cy, pause = random.uniform(*_BB_CARD_SELECT_PAUSE), rand = False)
+            self.input.click(px, py, pause = random.uniform(*_BB_DEPLOY_CLICK_PAUSE), rand = False)
 
     def _bb_redeploy_missed(self, frame, hull, cards, label, drops = ()):
         '''Dragons the game did not take (card still showing its switch button) are dropped
-        again 2-3 tiles out, away from every spot used so far (``drops``), round after round,
+        again 2-3 tiles out, away from every spot used so far (``drops``, the machine's too), round after round,
         until all are on the field. Survivors carried into stage 2 have no switch button and
         are not checked.'''
         used = list(drops)
@@ -2074,7 +2196,7 @@ Okay button. Returns True when the popup was found and closed.'''
 
     def _deploy_bb_baby_dragons(self, frame):
         '''Baby Dragon edge deploy: zoom out, read the red border, each dragon on its own spot
-        2-8 tiles outside it, spread apart (machine with one of them), then abilities after
+        2-8 tiles outside it, spread apart (the machine too), then abilities after
         10-20 s. Falls back to the diamond deploy when the border does not show.'''
         self._bb_zoom_out(frame)
         (shot, hull) = self._bb_read_border()
@@ -2237,7 +2359,7 @@ Okay button. Returns True when the popup was found and closed.'''
         if not cards:
             return 0
         centre = bb_edge.village_centre(shot)
-        self.input.click(cards[0][0], cards[0][1], pause = _BB_CARD_SELECT_PAUSE, rand = False)
+        self.input.click(cards[0][0], cards[0][1], pause = random.uniform(*_BB_CARD_SELECT_PAUSE), rand = False)
         self.input.click(centre[0], centre[1], pause = 0.1, rand = False)
         (border_frame, hull) = self._bb_read_border()
         if hull is None:
@@ -2393,7 +2515,7 @@ Okay button. Returns True when the popup was found and closed.'''
         if button == 'surrender.png':
             # Nothing is deployed with End Battle up: an empty-ground tap there could drop
             # the selected card, so it is only used to close menus once troops are down.
-            self.input.click(pause = 0.3, *self.config.get_point('empty'))
+            self.input.click(pause = 0.3, react = False, *self.config.get_point('empty'))
         self._bb_surrender_and_return_home(button)
         return True
 
@@ -2665,7 +2787,7 @@ Returns (``"return"`` | ``"chest"``, x, y) or (None, None, None) on timeout.
                 self._finish_chest_rewards()
                 return True
             (nx, ny) = self._random_point_chest_tap_through()
-            self.input.click_at(nx, ny, rand = False)
+            self.input.click_at(nx, ny, rand = False, hold = True)
             taps += 1
             if self.stop_event.wait(0.5):
                 return False
@@ -2828,7 +2950,7 @@ Each iteration dismisses ``okay.png`` / ``exit.png`` if present, then village / 
         frame = self.window.screenshot()
         self._update_config_size(frame)
         empty_pt = self.config.get_point('empty')
-        self.input.click(pause = 0.2, *empty_pt)
+        self.input.click(pause = 0.2, react = False, *empty_pt)
         self.input.scroll(*self._scroll_point(), 20)
         delay = random.uniform(0.1, 0.3)
         if self.stop_event.wait(delay):
@@ -2902,7 +3024,7 @@ Each iteration dismisses ``okay.png`` / ``exit.png`` if present, then village / 
     def _ensure_correct_village(self, builder_base):
         '''Before farming: switch villages if the wrong builder portrait is showing.'''
         self._check_stop()
-        self.input.click(pause = 0.15, *self.config.get_point('empty'))
+        self.input.click(pause = 0.15, react = False, *self.config.get_point('empty'))
         if self.stop_event.wait(0.2):
             return None
         village = self._detect_village_type()

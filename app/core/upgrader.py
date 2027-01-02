@@ -191,7 +191,7 @@ class UpgradeAdvisor:
             self._panel.close_all()
             return
         try:
-            self.input.click(pause = 0.3, *self.config.get_point('empty'))
+            self.input.click(pause = 0.3, react = False, *self.config.get_point('empty'))
         except Exception:
             logger.debug('Upgrade scan: empty-point tap failed', exc_info = True)
 

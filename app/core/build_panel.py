@@ -386,10 +386,11 @@ class BuildPanel:
                 # live in the top-right corner — accept a weaker match only there, and
                 # only off the home screen (the HUD bars sit in that corner).
                 (x, y) = self._find(frame, DIALOG_CLOSE, region = (round(fw * 0.85), 0, fw - round(fw * 0.85), round(fh * 0.2)), threshold = 0.6)
-            if not x:
+            seen = bool(x)
+            if not seen:
                 # Selection bar (wall) or an unknown overlay: tap empty ground.
                 (x, y) = self.owner.config.get_point('empty')
-            self.owner.input.click(x, y, pause = 0.3)
+            self.owner.input.click(x, y, pause = 0.3, react = seen)
             if self._wait(0.4):
                 return False
         frame = self.frame()

@@ -221,6 +221,20 @@ def drop_points(frame, hull, count, rng = random, distance = DISTANCE_TILES, avo
     return points
 
 
+def machine_point(frame, hull, drops, rng = random):
+    '''A spot of its own for the machine, 2-8 tiles past the border and SEPARATION_TILES from
+    every dragon in ``drops``; when the floor is too crowded for that, the free spot farthest
+    from them. None when no spot is free at all.'''
+    found = drop_points(frame, hull, 1, rng, avoid = drops)
+    if not found:
+        return None
+    (h, w) = frame.shape[:2]
+    clearance = lambda p: min((math.dist(p, q) for q in drops), default = math.inf)
+    if clearance(found[0]) >= SEPARATION_TILES * TILE_FRAC * w:
+        return found[0]
+    return max((p for (_deg, spots) in free_spots(hull, hull_centre(hull), w, h) for (_t, p) in spots), key = clearance)
+
+
 def min_separation_tiles(points, frame_width):
     '''Smallest distance between two of ``points``, in tiles (inf for fewer than two).'''
     tile = TILE_FRAC * frame_width

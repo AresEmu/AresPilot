@@ -100,6 +100,8 @@ what it is doing; **Stop** ends the run and shows a summary.
   *Rusher* upgrades the Town Hall first, *Dry run* only writes in the log what it would do.
 - **Upgrade walls**: spends gold and elixir on walls. The trigger threshold and the builders
   kept free are in *Settings*.
+- **Stop when gold and elixir reach**: ends the run once both are at the amount you choose, or
+  both storages are full. Upgrades, and walls from their own threshold, spend first if on.
 - **Ranked attack fill**: uses your **ranked** attacks. Leave it off unless you want that.
 - **Builder Base · Prioritise**: *Gold* ends the battle at 2 stars, *Both* at 1 star, *Elixir*
   surrenders right after deploying, *Trophy* plays both villages to the end.
