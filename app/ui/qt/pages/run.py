@@ -8,12 +8,18 @@ from app.utils.common import APP_NAME
 from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtWidgets import QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QScrollArea, QSpinBox, QVBoxLayout, QWidget
 from app.config import check_game_window_aspect_for_start
+from app.services import game_launcher
 from app.ui.qt._constants import ATTACK_STRATEGIES, BUILDER_BASE_ATTACK_STRATEGIES, BUILDER_BASE_ATTACK_STRATEGIES_UNDER_DEV, BUILDER_BASE_PRIORITISE_LABELS
 from app.ui.qt.bot_controller import BotController
 from app.ui.qt.dialogs import RankedAttackConfirmDialog, show_bb_prioritise_help, show_error, show_under_development
 from app.ui.qt.theme import SPACING, TOKENS
-from app.ui.qt.widgets import Card, HelpButton, PageTitle, SectionTitle, StepperButton, ToggleSwitch, chip_button, danger_button, link_button, primary_button, segment_button
+from app.ui.qt.widgets import Card, HelpButton, PageTitle, SectionTitle, StepperButton, ToggleSwitch, chip_button, danger_button, link_button, neutral_button, primary_button, segment_button
 from app.utils.player_list_store import PlayerEntry, load_players
+
+# After "Open game": how often to look for the game window, and for how long. Google Play
+# Games starts its own virtual machine first, so a cold start is slow.
+_GAME_POLL_MS = 1000
+_GAME_POLL_TRIES = 180
 
 class RunPage(QWidget):
     _STRATEGY_LABELS = [
@@ -467,6 +473,16 @@ class RunPage(QWidget):
         btn_row = QHBoxLayout(wrapper)
         btn_row.setContentsMargins(0, 0, 0, 0)
         btn_row.setSpacing(SPACING['sm'])
+        self._btn_open_game = neutral_button('Open game', parent = wrapper)
+        self._btn_open_game.setObjectName('RunAction')
+        self._btn_open_game.setMinimumWidth(130)  # same width for "Opening..."
+        self._btn_open_game.setToolTip('Open Clash of Clans in Google Play Games, or bring its window to the front')
+        self._btn_open_game.clicked.connect(self.open_game)
+        btn_row.addWidget(self._btn_open_game)
+        self._game_polls_left = 0
+        self._game_timer = QTimer(self)
+        self._game_timer.setInterval(_GAME_POLL_MS)
+        self._game_timer.timeout.connect(self._check_game_opened)
         self._btn_start = primary_button('Start', parent = wrapper)
         self._btn_start.setObjectName('RunAction')
         self._btn_start.setMinimumWidth(110)
@@ -479,6 +495,39 @@ class RunPage(QWidget):
         self._btn_stop.clicked.connect(self._controller.stop)
         btn_row.addWidget(self._btn_stop)
         return wrapper
+
+    def open_game(self):
+        '''Open Clash of Clans, or bring it to the front when it is already open.'''
+        hwnd = self._controller.game_window()
+        if hwnd:
+            game_launcher.bring_to_front(hwnd)
+            self._controller.statusChanged.emit('Clash of Clans is open', False)
+            return None
+        if not game_launcher.is_play_games_installed():
+            show_error(self.window(), 'Open game', 'Google Play Games is not installed on this PC.\n\nInstall it from play.google.com/googleplaygames, then install Clash of Clans in it.')
+            return None
+        if not game_launcher.launch_game():
+            show_error(self.window(), 'Open game', 'Windows could not open Google Play Games.\n\nOpen Clash of Clans from the Start menu instead.')
+            return None
+        self._btn_open_game.setEnabled(False)
+        self._btn_open_game.setText('Opening...')
+        self._controller.statusChanged.emit('Opening Clash of Clans...', False)
+        self._game_polls_left = _GAME_POLL_TRIES
+        self._game_timer.start()
+
+    def _check_game_opened(self):
+        '''One look for the game window; the button comes back when it shows or time is up.'''
+        opened = bool(self._controller.game_window())
+        self._game_polls_left -= 1
+        if not opened and self._game_polls_left > 0:
+            return None
+        self._game_timer.stop()
+        self._btn_open_game.setText('Open game')
+        self._btn_open_game.setEnabled(True)
+        if opened:
+            self._controller.statusChanged.emit('Clash of Clans is open', False)
+        else:
+            self._controller.statusChanged.emit('Clash of Clans did not open: check Google Play Games', True)
 
     
     def _clear_minutes_selection(self):

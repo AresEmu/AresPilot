@@ -32,6 +32,11 @@ class BotController(QObject):
         return self._bot_thread is not None and self._bot_thread.is_alive()
 
 
+    def game_window(self):
+        '''Handle of the open Clash of Clans window, 0 when the game is closed.'''
+        return self._bot.window.find_game_top_hwnd()
+
+
     def start(self, *, method, minutes, star_bonus, ranked_fill, upgrade_walls, multi_run_players, builder_base = False, loot_prioritise = 'both', auto_upgrade = 'off'):
         '''``minutes <= 0`` = unlimited ("run until maxed") — single Home Village runs only.'''
         if self.is_running():

@@ -71,6 +71,8 @@ Everything AresPilot does, and how far each part is. The short version is in the
 - **Reliable list scrolling.** The Build panel list is checked to have actually moved and
   stopped before it is read.
 - **Settings auto-save** on every change; Duration field fixed.
+- **Open game button** (Run page, next to Start). Opens Clash of Clans through Google Play
+  Games, or brings its window to the front when it is already open. It does not start a run.
 - **AresPilot data folder.** Settings, logs and debug frames live in
   `%LOCALAPPDATA%\AresPilot`; on the first start, settings from an older `BasePilot`
   install are copied over automatically (the old folder is left untouched).

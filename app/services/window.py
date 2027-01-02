@@ -294,6 +294,20 @@ share the title substring, so no outer-class gate is needed.
             return cand.child_hwnd
         return 0
 
+    def find_game_top_hwnd(self):
+        '''Top-level window of the open game (the one picked in Settings first), 0 when it is
+        not open. Quiet: logs nothing and leaves ``self.hwnd`` alone, so it can be polled
+        while the game starts.'''
+        name = self.window_name.lower()
+        games = [c for c in self.enumerate_windows() if c.is_game]
+        picked = load_window_selection()
+        title = picked.title.strip().lower() if picked else ''
+        if title:
+            for c in games:
+                if c.title.strip().lower() == title and picked.top_class in ('', c.top_class):
+                    return c.top_hwnd
+        return next((c.top_hwnd for c in games if name in c.title.lower()), 0)
+
     
     def get_outer_pixel_size(self):
         '''

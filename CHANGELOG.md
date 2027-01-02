@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Open game button**, next to Start: opens Clash of Clans through Google Play Games, or
+  brings its window to the front (and restores it if minimised) when it is already open.
+
 ## 1.3.0
 
 ### Added

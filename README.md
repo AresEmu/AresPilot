@@ -82,7 +82,8 @@ bring them. Siege machines, other troops and other spells are not deployed.
 
 ### 4. Run
 
-Open AresPilot, accept the disclaimer (first start only), then on the **Run** page:
+Open AresPilot, accept the disclaimer (first start only), then on the **Run** page (**Open game**
+starts Clash of Clans for you if it is closed):
 
 1. pick the **village** and the **attack strategy** that match your army;
 2. pick how long: a **duration**, **Run until maxed** (until you press Stop) or **Star Bonus**;
